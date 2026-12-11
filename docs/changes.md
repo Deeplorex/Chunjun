@@ -52,7 +52,7 @@ Type: design
 
 基于用户提供的原版封面，将“图片处理，留在本机”改为“去冗存精，尽显其华”，分别呼应提炼去冗余与精致清晰的图片呈现；沿用原图品牌、照片构图与四项功能文案。新增 `assets/brand/raster/github-social-preview-v3.jpg` 及 `assets/brand/github-social-preview-v3.prompt.txt`，保留前版。
 
-Tests: 仅修改静态宣传资产，无运行时代码变化及对应自动测试；人工核对标语汉字、功能行与构图，回读 JPEG 验证 1280×640、RGB、194,288 字节；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
+Tests: existing coverage: 仅修改静态宣传资产，无运行时代码变化，应用代码不引用这些文件，无需新增测试；既有界面回归为 `src/App.test.tsx`。人工核对标语汉字、功能行与构图，回读 JPEG 验证 1280×640、RGB、194,288 字节；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
 
 ## 2026-11-07 · 社交预览改用最初产品定位与核心功能
 
@@ -60,7 +60,7 @@ Type: design
 
 依据最早“产品设计”中的“神兵系列之图片处理，产品名为纯钧”与现有产品契约，将宣传语替换为“神兵系列 / 本地桌面图片处理工具”，核心功能列为图片压缩、格式转换、裁剪尺寸、明水印、AIGC 元数据声明。修订图为 `assets/brand/raster/github-social-preview-v2.jpg`，提示词见 `assets/brand/github-social-preview-v2.prompt.txt`；保留前版。
 
-Tests: 仅修改静态宣传图，无运行时代码变化及对应自动测试；人工核对中文、品牌与功能表述，回读 JPEG 验证 1280×640、RGB、198,191 字节；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
+Tests: existing coverage: 仅修改静态宣传图，无运行时代码变化，应用代码不引用这些文件，无需新增测试；既有界面回归为 `src/App.test.tsx`。人工核对中文、品牌与功能表述，回读 JPEG 验证 1280×640、RGB、198,191 字节；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
 
 ## 2026-11-07 · GitHub 社交预览图
 
@@ -68,7 +68,23 @@ Type: design
 
 新增 `assets/brand/raster/github-social-preview.jpg`（1280×640，196,607 字节），延续“叠帧·方寸”标志、暖白与青绿，展示“图片处理，留在本机”及压缩、转换、裁剪、水印四项能力。叠放照片为宣传构图，不是应用截图。保留既有 `social-preview.svg` 与 PNG，生成提示词及交付规格见 `assets/brand/github-social-preview.prompt.txt`。
 
-Tests: 仅新增静态品牌资产，无运行时行为变化及对应自动测试；人工核对中文、标志、构图，并回读 JPEG 验证 1280×640、RGB、不足 1 MB；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
+Tests: existing coverage: 仅新增静态品牌资产，无运行时行为变化，应用代码不引用这些文件，无需新增测试；既有界面回归为 `src/App.test.tsx`。人工核对中文、标志、构图，并回读 JPEG 验证 1280×640、RGB、不足 1 MB；运行 `pnpm change:check` 检查变化记录。未运行应用行为测试。
+
+## 2026-11-07 · 从格式转换切走时归位输出格式，压缩不再被残留转码
+
+Type: fix
+
+用户反馈"很多时候只想压缩，不想转换格式"。压缩面板本无格式选项、`outputFormat` 默认"保持原格式"，但 `edit` 是跨工作区共享的全局状态：先在"格式转换"选了 JPEG/WebP 再切回压缩，导出会连格式一起转，压缩面板里却看不出任何迹象。现在从"格式转换"切到其它工作区（导航按钮与结果页"添加图片"两处入口）时，`outputFormat` 自动重置为 `keep`；转换选择仍保留在转换工作区内使用，草稿恢复不受影响（恢复的是保存时的现场）。
+
+Tests: `src/App.test.tsx`（`resets the convert format choice when switching back to compress`：选 JPEG → 切压缩 → 切回转换，目标格式回到"保持原格式"；已验证无修复时该测试失败、修复后通过，其余 40 条不变通过）。
+
+## 2026-11-07 · 输入框与下拉框聚焦改为自身边框变色，去掉外圈描边
+
+Type: fix
+
+用户反馈输入框、选择框聚焦时"额外加了一个绿色外框"，期望是组件本身边框变色。根因是全局 `:focus-visible` 规则（`app.css`）对 button/input/select/slider 统一画 `outline: 2px solid accent; outline-offset: 2px`，在有自身边框的文本输入和下拉上形成"外圈描边 + 原边框"的双重框。现改为：`.field input` / `.field select` 聚焦时 `outline: none` 且自身 `border-color` 变 `--cj-accent`；边框画在容器上的输入组（`.inline-input` / `.input-suffix`，如"每张不超过 KB"）改用 `:focus-within` 让整组边框变色、内层 input 不再套圈。按钮、勾选框、滑块与滚动条保留原焦点环——它们没有可承载变色的自身边框，保住键盘焦点可见性。
+
+Tests: existing coverage: 纯 CSS 视觉改动，不影响 DOM 结构与交互逻辑，`src/App.test.tsx` 41 条全部通过；另用 `pnpm dev:web` 驱动真实浏览器验证计算样式——"前缀"输入框与"重名处理"下拉框点击聚焦后均为 `outline: none`、`box-shadow: none`、`border-color: #276650`（= `--cj-accent`）。
 
 ## 2026-11-06 · 提交钩子不再把大二进制文件读进缓冲
 
@@ -287,19 +303,3 @@ Type: fix
 实测（同一台 200% 缩放机器）：启动后 `innerHeight` 912 = `screen.availHeight` 912，`scrollHeight` 等于 `clientHeight`；导入 2 张图后操作条 `top 832 / bottom 912 / 高 80`，按钮全部在视口内；点“还原”后窗口仍是 1440×912，不重新溢出。
 
 Tests: `src-tauri/src/window_fit.rs`（设计尺寸放得下不放大、200% 放大后需要放大、窄屏同样需要放大）、`src/platform/window.test.ts`（最大化状态跟随 resize 事件并能在取消订阅后停止）；`cargo test` 24 条、`vitest` 12 条通过。
-
-## 2026-11-07 · 从格式转换切走时归位输出格式，压缩不再被残留转码
-
-Type: fix
-
-用户反馈"很多时候只想压缩，不想转换格式"。压缩面板本无格式选项、`outputFormat` 默认"保持原格式"，但 `edit` 是跨工作区共享的全局状态：先在"格式转换"选了 JPEG/WebP 再切回压缩，导出会连格式一起转，压缩面板里却看不出任何迹象。现在从"格式转换"切到其它工作区（导航按钮与结果页"添加图片"两处入口）时，`outputFormat` 自动重置为 `keep`；转换选择仍保留在转换工作区内使用，草稿恢复不受影响（恢复的是保存时的现场）。
-
-Tests: `src/App.test.tsx`（`resets the convert format choice when switching back to compress`：选 JPEG → 切压缩 → 切回转换，目标格式回到"保持原格式"；已验证无修复时该测试失败、修复后通过，其余 40 条不变通过）。
-
-## 2026-11-07 · 输入框与下拉框聚焦改为自身边框变色，去掉外圈描边
-
-Type: fix
-
-用户反馈输入框、选择框聚焦时"额外加了一个绿色外框"，期望是组件本身边框变色。根因是全局 `:focus-visible` 规则（`app.css`）对 button/input/select/slider 统一画 `outline: 2px solid accent; outline-offset: 2px`，在有自身边框的文本输入和下拉上形成"外圈描边 + 原边框"的双重框。现改为：`.field input` / `.field select` 聚焦时 `outline: none` 且自身 `border-color` 变 `--cj-accent`；边框画在容器上的输入组（`.inline-input` / `.input-suffix`，如"每张不超过 KB"）改用 `:focus-within` 让整组边框变色、内层 input 不再套圈。按钮、勾选框、滑块与滚动条保留原焦点环——它们没有可承载变色的自身边框，保住键盘焦点可见性。
-
-Tests: existing coverage: 纯 CSS 视觉改动，不影响 DOM 结构与交互逻辑，`src/App.test.tsx` 41 条全部通过；另用 `pnpm dev:web` 驱动真实浏览器验证计算样式——"前缀"输入框与"重名处理"下拉框点击聚焦后均为 `outline: none`、`box-shadow: none`、`border-color: #276650`（= `--cj-accent`）。
