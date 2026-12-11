@@ -1,3 +1,4 @@
+mod c2pa;
 mod export;
 mod grant;
 mod image_ops;

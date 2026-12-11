@@ -1,0 +1,33 @@
+Chunjun GitHub social preview — product description revision
+Date: 2026-11-07
+Mode: built-in image_gen, image editing
+Edit target: assets/brand/raster/github-social-preview.jpg
+Deliverable: assets/brand/raster/github-social-preview-v2.jpg
+Export: 1280 x 640 pixels, opaque RGB, JPEG quality 95, 198191 bytes.
+Generation: 1774 x 887 pixels, proportionally downsampled for delivery; no crop.
+Copy sources: original 产品设计 chat; README.md; design/product-scope.json; docs/product/README.md.
+Original product definition: 神兵系列之图片处理，产品名为纯钧。
+Current cover description: 神兵系列 / 本地桌面图片处理工具。
+Core functions shown: 图片压缩、格式转换、裁剪尺寸、明水印、AIGC 元数据声明。
+Artwork: promotional image layers, not an application screenshot.
+Automated OCR / complex repair are not advertised as implemented.
+Previous cover and its original generation prompt are retained separately.
+
+Final edit prompt (verbatim):
+
+Use case: text-localization
+Asset type: revision of the supplied Chunjun GitHub social preview, landscape 2:1, 1280 x 640 or proportional higher resolution.
+Image 1 is the edit target: the existing finished social cover. Keep its warm-white background, forest jade/charcoal palette, official logo and Chinese brand name 纯钧 / CHUNJUN at the top left, the entire three-photo alpine-lake montage at right, photo borders and shadows, crop selection handles, PNG label, and fine alignment marks unchanged. This is a precise typography/copy revision, not a redesign.
+
+Replace the large left-hand headline "图片处理，留在本机。" entirely with the actual product description. The exact complete new text hierarchy for the left panel is:
+- Keep the official brand lockup "纯钧" and "CHUNJUN" as shown.
+- Add a small understated green overline above the new large headline: "神兵系列"
+- Large headline, two lines verbatim: "本地桌面" / "图片处理工具"
+- Beneath a thin hairline separator, replace the old feature line with two clean, left-aligned lines verbatim:
+"图片压缩 · 格式转换 · 裁剪尺寸"
+"明水印 · AIGC 元数据声明"
+- Keep the existing small footer text verbatim: "WINDOWS 11 / LOCAL IMAGE TOOLKIT"
+
+Make the six Chinese characters in "图片处理工具" fit the left text column fully, using a suitable bold Chinese sans-serif size around 58–66px at 1280px canvas width. Preserve the original generous margins and strong hierarchy. The overline is small and quiet. The two feature lines are clearly readable, with consistent spacing and natural separation between Latin AIGC and Chinese. Keep the text fully left of the photographic montage. Do not let any text overlap the photos or footer.
+No invented slogan, no remaining "留在本机", no new badges or graphical elements. No OCR readiness or automated AI detection claims, no fabricated model support, no sword logo, no extra text. Preserve exact simplified Chinese spelling. Maintain an opaque background.
+

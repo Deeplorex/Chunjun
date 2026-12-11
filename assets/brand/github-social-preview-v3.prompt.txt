@@ -1,0 +1,29 @@
+Chunjun GitHub social preview — naming-inspired slogan revision
+Date: 2026-11-07
+Mode: built-in image_gen, image editing
+Edit target: user's attached original slogan cover (same composition as assets/brand/raster/github-social-preview.jpg).
+Deliverable: assets/brand/raster/github-social-preview-v3.jpg
+Export: 1280 x 640 pixels, opaque RGB, JPEG quality 95, 194288 bytes.
+Generation: 1774 x 887 pixels, proportionally downsampled for delivery; no crop.
+Headline: 去冗存精，尽显其华。
+Rationale: 去冗存精呼应“纯”的提炼、净化、去冗余，以及压缩与格式转换；尽显其华呼应用户提供的纯钧命名寓意，表达精致、清晰的图片呈现。
+Feature line retained from the supplied image: 压缩 · 转换 · 裁剪 · 水印。
+Brand and photographic montage retained; previous variants kept separately.
+
+Final edit prompt (verbatim):
+
+Use case: text-localization
+Asset type: precise slogan edit to the supplied Chunjun GitHub social media cover.
+Image 1 is the edit target. Preserve this exact design and layout. Change ONLY the two large headline lines on the left.
+Replace the first headline line "图片处理，" with exactly "去冗存精，".
+Replace the second headline line "留在本机。" with exactly "尽显其华。".
+The final two-line headline must read, verbatim:
+去冗存精，
+尽显其华。
+
+Meaning for art direction only, not additional visible copy: Chunjun's naming evokes refinement and a treasured object's elegant brilliance. The first line relates to removing redundant image data and refining formats, the second to beautiful, polished image output. This is a brand aspiration, not a mathematical lossless or zero-quality-loss claim.
+
+Keep the same bold simplified Chinese sans-serif typeface, charcoal text color, type size, line spacing, text alignment and position as the existing headline. Both replacements have four Chinese characters plus punctuation, just like the original. Make the characters 冗、精、显、华 perfectly accurate.
+Keep ALL other pixels/design elements as unchanged as possible: the official green framing-corner logo; the top-left brand text "纯钧" and "CHUNJUN"; the feature line "压缩 · 转换 · 裁剪 · 水印"; the thin separator; the small footer "WINDOWS 11 / LOCAL IMAGE TOOLKIT"; the warm white background; all three layered mountain-and-lake photographs at the right, their borders, perspective and shadows; crop handles and selection rectangle; PNG label and alignment ticks. Do not add a series label or product description, swords, decorative motifs, extra copy, badge or watermark. This is not the later product-description variant; directly edit the attached original slogan composition.
+Preserve the exact landscape 2:1 aspect ratio, ideally 1280 x 640 or proportional higher resolution, solid opaque background, premium clean finish.
+

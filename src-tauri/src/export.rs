@@ -501,7 +501,7 @@ mod tests {
             crate::migration::fixtures::jpeg_with(
                 Some(&crate::migration::fixtures::tiff_exif(6, 32, 24)),
                 Some(&crate::migration::fixtures::fake_icc()),
-                Some(&crate::migration::fixtures::known_xmp()),
+                Some(&crate::migration::fixtures::sample_xmp()),
             ),
         )
         .unwrap();
@@ -528,7 +528,13 @@ mod tests {
         let bytes = fs::read(dir.join("纯钧导出").join(&item.output_name)).unwrap();
         let out = crate::migration::extract(&bytes, Kind::Png);
         assert_eq!(out.icc_raw, Some(crate::migration::fixtures::fake_icc()));
-        assert_eq!(out.xmp, vec![crate::migration::fixtures::known_xmp()]);
+        // 源 XMP 的原有字节保留，末尾多了纯钧的处理标识。
+        let stamped = match crate::metadata::stamp_packet(&crate::migration::fixtures::sample_xmp())
+        {
+            crate::metadata::Stamped::Added(stamped) => stamped,
+            _ => panic!("测试夹具应能追加处理标识"),
+        };
+        assert_eq!(out.xmp, vec![stamped]);
         let tiff = out.exif_tiff.expect("EXIF 应写入副本");
         assert_eq!(crate::migration::exif_field_count(&tiff), 6);
         assert_eq!(crate::migration::orientation_of_tiff(&tiff), 1);

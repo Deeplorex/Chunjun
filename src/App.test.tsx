@@ -8,7 +8,7 @@ import {
 } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import App from './App';
-import type { DesktopClient } from './platform/types';
+import { defaultEdit, type DesktopClient } from './platform/types';
 
 function client(partial: Partial<DesktopClient> = {}): DesktopClient {
   return {
@@ -33,6 +33,12 @@ function client(partial: Partial<DesktopClient> = {}): DesktopClient {
         signature: '未发现',
         trust: '未发现',
         remote: '未验证',
+        parsed: false,
+        declaresAi: false,
+        generator: '',
+        agents: [],
+        sourceTypes: [],
+        actions: [],
       },
       icc: '',
       orientation: 1,
@@ -42,6 +48,7 @@ function client(partial: Partial<DesktopClient> = {}): DesktopClient {
       hasXmp: false,
       hasTextChunks: false,
       hasColorChunks: false,
+      aigcInTextChunk: false,
     }),
     previewExport: vi.fn().mockResolvedValue({
       pngBase64: '',
@@ -276,7 +283,7 @@ describe('desktop workspace', () => {
     );
   });
 
-  it('warns that re-encoding invalidates unverified C2PA clues', async () => {
+  it('re-encodes a file with C2PA clues without a special notice', async () => {
     const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
     const service = client({
       pickImages: vi.fn().mockResolvedValue([sampleFile]),
@@ -291,25 +298,22 @@ describe('desktop workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
     await screen.findAllByText(sampleFile.name);
     fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      '内容凭证不随副本保留',
-    );
-    fireEvent.click(screen.getByRole('button', { name: '确认并导出' }));
-    await waitFor(() =>
-      expect(startExport).toHaveBeenCalledWith(
-        [
-          {
-            id: 'f1',
-            edit: expect.objectContaining({ allowMetadataLoss: false }),
-          },
-        ],
-        true,
-        expect.any(Function),
-      ),
+    // 内容凭证不随重编码保留。用户确认这不算恶意移除：不阻断，也不为它弹确认。
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(startExport).toHaveBeenCalledWith(
+      [
+        {
+          id: 'f1',
+          edit: expect.objectContaining({ allowMetadataLoss: false }),
+        },
+      ],
+      true,
+      expect.any(Function),
     );
   });
 
-  it('confirms metadata changes and keeps them in the original container', async () => {
+  it('confirms author and copyright changes and keeps them in the original container', async () => {
     const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
     render(
       <App
@@ -322,11 +326,14 @@ describe('desktop workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
     await screen.findAllByText(sampleFile.name);
     fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
-    fireEvent.click(screen.getByRole('button', { name: '补充 / 改写' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加作者与版权' }));
+    fireEvent.change(screen.getByLabelText('作者'), {
+      target: { value: '测试作者' },
+    });
     fireEvent.click(screen.getByRole('button', { name: '保存 1 张副本' }));
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      '将补充文件内声明',
-    );
+    const review = await screen.findByRole('alertdialog');
+    expect(review).toHaveTextContent('将写入作者、版权与说明');
+    expect(review).toHaveTextContent('已有的 AIGC 声明原样保留');
     expect(startExport).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认并导出' }));
     await waitFor(() =>
@@ -336,7 +343,8 @@ describe('desktop workspace', () => {
             id: 'f1',
             edit: expect.objectContaining({
               metadataOnly: true,
-              metadataPolicy: 'addAigc',
+              metadataPolicy: 'addGeneric',
+              author: '测试作者',
             }),
           },
         ],
@@ -344,6 +352,75 @@ describe('desktop workspace', () => {
         expect.any(Function),
       ),
     );
+    // 只带个人声明的字段，旧版的厂商声明参数不再出现在导出载荷里。
+    const sent = startExport.mock.calls[0][0][0].edit;
+    expect(sent).not.toHaveProperty('producer');
+    expect(sent).not.toHaveProperty('aigcLabel');
+    expect(sent).not.toHaveProperty('deleteFields');
+  });
+
+  it('stops writing when returning to detection and says so', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([sampleFile]),
+          startExport,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加作者与版权' }));
+    fireEvent.change(screen.getByLabelText('作者'), {
+      target: { value: '测试作者' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '返回检测' }));
+    // 切回检测即不写入：主按钮与说明回到普通导出，并明说已填的文字不会写入。
+    expect(
+      await screen.findByText(/已填写的作者与版权不会写入/u),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: '导出 1 张图片' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    await waitFor(() =>
+      expect(startExport).toHaveBeenCalledWith(
+        [
+          {
+            id: 'f1',
+            edit: expect.objectContaining({
+              metadataPolicy: 'keep',
+              author: '测试作者',
+            }),
+          },
+        ],
+        true,
+        expect.any(Function),
+      ),
+    );
+  });
+
+  it('blocks an empty personal declaration before starting the job', async () => {
+    const startExport = vi.fn();
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([sampleFile]),
+          startExport,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    fireEvent.click(screen.getByRole('button', { name: '作者与版权' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存 1 张副本' }));
+    const review = await screen.findByRole('alertdialog');
+    expect(review).toHaveTextContent('作者、版权、说明都为空');
+    expect(
+      screen.queryByRole('button', { name: '确认并导出' }),
+    ).not.toBeInTheDocument();
+    expect(startExport).not.toHaveBeenCalled();
   });
 
   it('never exports when the preflight read fails', async () => {
@@ -493,7 +570,7 @@ describe('desktop workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
     await screen.findAllByText(sampleFile.name);
     fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
-    fireEvent.click(screen.getByRole('button', { name: '补充 / 改写' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加作者与版权' }));
     fireEvent.click(screen.getByRole('button', { name: '更新预览' }));
     await waitFor(() =>
       expect(previewExport).toHaveBeenCalledWith(
@@ -573,6 +650,19 @@ describe('desktop workspace', () => {
     expect(screen.getByText('待添加图片')).toBeVisible();
     expect(screen.queryByText(/未发现 AIGC 声明/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/不等于非 AI/u)).not.toBeInTheDocument();
+  });
+
+  it('resets the convert format choice when switching back to compress', () => {
+    render(<App client={client()} />);
+    fireEvent.click(screen.getByRole('button', { name: '格式转换' }));
+    fireEvent.change(screen.getByLabelText('目标格式'), {
+      target: { value: 'jpeg' },
+    });
+    expect(screen.getByLabelText('目标格式')).toHaveValue('jpeg');
+    // 切回压缩：转换目标不得残留，导出应回到保持原格式。
+    fireEvent.click(screen.getByRole('button', { name: '图片压缩' }));
+    fireEvent.click(screen.getByRole('button', { name: '格式转换' }));
+    expect(screen.getByLabelText('目标格式')).toHaveValue('keep');
   });
 
   it('removes repeated inspector instructions while retaining editable controls', () => {
@@ -667,8 +757,12 @@ describe('desktop workspace', () => {
     expect(screen.getByText('ContentProducer')).toBeVisible();
     expect(screen.queryByText(/也不等于人工创作/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/普通 Software/u)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '补充 / 改写' }));
-    expect(screen.getByLabelText('来源平台')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '作者与版权' }));
+    expect(screen.getByLabelText('作者')).toBeEnabled();
+    expect(screen.getByLabelText('版权')).toBeEnabled();
+    expect(screen.getByLabelText('说明')).toBeEnabled();
+    expect(screen.getByText(/不添加、不修改任何 AIGC/u)).toBeVisible();
+    expect(screen.queryByLabelText('来源平台')).not.toBeInTheDocument();
     expect(screen.queryByText(/内置清单只是/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/平台名称只按/u)).not.toBeInTheDocument();
   });
@@ -830,28 +924,372 @@ describe('desktop workspace', () => {
     );
   });
 
-  it('offers built-in platform presets for AIGC declarations', async () => {
-    render(
-      <App
-        client={client({
-          pickImages: vi.fn().mockResolvedValue([sampleFile]),
-          filePreview: vi
-            .fn()
-            .mockResolvedValue({ pngBase64: '', width: 100, height: 100 }),
-        })}
-      />,
-    );
+  it('offers no way to add, replace or delete AIGC declarations', async () => {
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([sampleFile]),
+    });
+    const evidence = await service.fileEvidence('f1');
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      aigc: sampleDeclaration,
+    });
+    render(<App client={service} />);
     fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
-    expect((await screen.findAllByText('山湖晨雾.jpg'))[0]).toBeVisible();
+    await screen.findAllByText(sampleFile.name);
     fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
-    fireEvent.click(screen.getByRole('button', { name: '补充 / 改写' }));
-    const preset = screen.getByRole('combobox', { name: /来源平台/u });
+    // 读到声明只用于展示；页面上没有删除、补充或改写它的入口。
+    expect(await screen.findByText('AIGC / Label = 1')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '声明检测' })).toBeVisible();
     expect(
-      screen.getByRole('option', { name: '即梦/豆包' }),
-    ).toBeInTheDocument();
-    fireEvent.change(preset, { target: { value: '即梦/豆包' } });
-    expect(screen.getByLabelText(/声明主体/u)).toHaveValue('即梦/豆包');
-    expect(screen.queryByText(/不会写入厂商原始编号/u)).not.toBeInTheDocument();
+      screen.queryByRole('button', { name: '删除' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /改写/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '删除元数据声明' }),
+    ).not.toBeInTheDocument();
+    // “作者与版权”只有自己的三项，没有平台、声明主体或生成属性。
+    fireEvent.click(screen.getByRole('button', { name: '作者与版权' }));
+    expect(
+      screen.getByRole('heading', { name: '作者与版权声明' }),
+    ).toBeVisible();
+    expect(screen.getByLabelText('作者')).toBeEnabled();
+    expect(screen.queryByLabelText('来源平台')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('声明主体')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('生成属性')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/即梦|豆包|纯钧（本地声明）/u),
+    ).not.toBeInTheDocument();
+  });
+
+  it('drops vendor declaration fields saved by an older version when restoring a draft', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([sampleFile]),
+      startExport,
+    });
+    // 旧版草稿：替换成厂商声明、删除声明字段都已是被删掉的功能。
+    service.loadDraft = vi.fn().mockResolvedValue({
+      files: [sampleFile],
+      document: JSON.stringify({
+        version: 1,
+        workspace: 'mark',
+        markAction: 'remove',
+        edit: {
+          ...defaultEdit(),
+          metadataPolicy: 'replaceAigc',
+          producer: '即梦/豆包',
+          aigcLabel: '1',
+          deleteFields: ['Label'],
+          author: '旧草稿作者',
+        },
+      }),
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复草稿' }));
+    expect(await screen.findByText(/已恢复草稿/u)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    // 恢复后停在检测，旧策略归为保留；已填的作者文字留着，但明说不会写入。
+    expect(screen.getByRole('heading', { name: '声明检测' })).toBeVisible();
+    expect(screen.getByText(/已填写的作者与版权不会写入/u)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '作者与版权' }));
+    expect(screen.getByLabelText('作者')).toHaveValue('旧草稿作者');
+    expect(screen.queryByLabelText('来源平台')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存 1 张副本' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认并导出' }));
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    const sent = startExport.mock.calls[0][0][0].edit;
+    expect(sent).toMatchObject({
+      metadataOnly: true,
+      metadataPolicy: 'addGeneric',
+      author: '旧草稿作者',
+    });
+    expect(sent).not.toHaveProperty('producer');
+    expect(sent).not.toHaveProperty('aigcLabel');
+    expect(sent).not.toHaveProperty('deleteFields');
+  });
+
+  it('blocks targets that would drop an AIGC declaration instead of asking for consent', async () => {
+    const startExport = vi.fn();
+    const cases = [
+      // 声明在 XMP 里：WebP 副本留不住。
+      {
+        target: 'webp',
+        textChunk: false,
+        advice: '请改用 PNG 或 JPEG 目标',
+      },
+      // 声明在 PNG 文本块里：迁不进 JPEG 副本。
+      { target: 'jpeg', textChunk: true, advice: '请改用 PNG 目标' },
+    ];
+    for (const item of cases) {
+      const service = client({
+        pickImages: vi
+          .fn()
+          .mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+        startExport,
+      });
+      const evidence = await service.fileEvidence('f1');
+      service.fileEvidence = vi.fn().mockResolvedValue({
+        ...evidence,
+        aigc: sampleDeclaration,
+        hasXmp: !item.textChunk,
+        hasTextChunks: item.textChunk,
+        aigcInTextChunk: item.textChunk,
+      });
+      render(<App client={service} />);
+      fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+      await screen.findAllByText(sampleFile.name);
+      fireEvent.click(screen.getByRole('button', { name: '导出设置' }));
+      fireEvent.change(screen.getByLabelText('输出格式'), {
+        target: { value: item.target },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+      const review = await screen.findByRole('alertdialog');
+      expect(review).toHaveTextContent(
+        `原件含 AIGC 声明，${item.target.toUpperCase()} 副本无法保留生成合成内容标识`,
+      );
+      expect(review).toHaveTextContent(item.advice);
+      // 是阻断而不是征得同意：没有“确认后丢弃”的出口，任务不会开始。
+      expect(
+        screen.queryByRole('button', { name: '确认并导出' }),
+      ).not.toBeInTheDocument();
+      expect(review).not.toHaveTextContent('确认后将丢弃');
+      expect(startExport).not.toHaveBeenCalled();
+      cleanup();
+    }
+    // 留得住声明的目标不受影响：带声明的 PNG 仍可导出为 PNG。
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+      startExport,
+    });
+    const evidence = await service.fileEvidence('f1');
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      aigc: sampleDeclaration,
+      hasTextChunks: true,
+      aigcInTextChunk: true,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    expect(startExport.mock.calls[0][0][0].edit).toMatchObject({
+      allowMetadataLoss: false,
+      metadataPolicy: 'keep',
+    });
+  });
+
+  it('says when a declaration is present but unreadable, and still protects it', async () => {
+    const startExport = vi.fn();
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+      startExport,
+    });
+    const evidence = await service.fileEvidence('f1');
+    // 压缩的 AIGC 文本块：后端只认出标识、七项字段全空。
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      aigc: Object.fromEntries(
+        Object.keys(sampleDeclaration).map((key) => [key, '']),
+      ),
+      hasTextChunks: true,
+      aigcInTextChunk: true,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    // 如实说“未能解析”，不把空字段说成“已解析”，也不说成“未发现”。
+    expect(
+      await screen.findByText('存在 AIGC 标识，但内容未能解析'),
+    ).toBeVisible();
+    expect(screen.getByText('标识存在，但内容未能解析')).toBeVisible();
+    expect(screen.queryByText('已解析 AIGC 声明')).not.toBeInTheDocument();
+    expect(screen.queryByText('未发现 AIGC 声明')).not.toBeInTheDocument();
+    // 读不懂也照样保护：声明在文本块里，换到会重编码的工作区转 JPEG 会被阻断。
+    fireEvent.click(screen.getByRole('button', { name: '图片压缩' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出设置' }));
+    fireEvent.change(screen.getByLabelText('输出格式'), {
+      target: { value: 'jpeg' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      '原件含 AIGC 声明',
+    );
+    expect(startExport).not.toHaveBeenCalled();
+  });
+
+  it('shows a parsed C2PA manifest as an unverified self-declaration', async () => {
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+    });
+    const evidence = await service.fileEvidence('f1');
+    // 国标字段全无，AI 声明只写在 C2PA 清单里。
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      c2pa: sampleCredential,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    // 如实说是“清单自述”，签名未验证；不冒充国标字段，也不说成纯钧的鉴定结论。
+    expect(
+      await screen.findByText('内容凭证自述为 AI 生成（签名未验证）'),
+    ).toBeVisible();
+    expect(
+      screen.getByText('来源类型：AI 生成合成 · 工具：示例绘图工具 1.0'),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        '清单已解析 · 签名存在，未验证 · 未远程核验 · 来源类型 AI 生成合成 · 工具 示例绘图工具 1.0',
+      ),
+    ).toBeVisible();
+    expect(screen.getByText('内容凭证', { selector: '.pill' })).toBeVisible();
+    expect(
+      screen.getByText('内容凭证（C2PA）', { selector: 'strong' }),
+    ).toBeVisible();
+    expect(screen.getByText('内容凭证自述：AI 生成合成')).toBeVisible();
+    expect(screen.getByText('生成工具：示例绘图工具 1.0')).toBeVisible();
+    expect(screen.getByText('生成方：示例生成服务')).toBeVisible();
+    expect(screen.getByText('签名存在，未验证 · 未远程核验')).toBeVisible();
+    expect(screen.queryByText('已解析 AIGC 声明')).not.toBeInTheDocument();
+    expect(screen.queryByText('未发现 AIGC 声明')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('当前图片的内容凭证自述为 AI 生成 · 共 1 张'),
+    ).toBeVisible();
+  });
+
+  it('does not call a parsed C2PA manifest an AI declaration unless it says so', async () => {
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+    });
+    const evidence = await service.fileEvidence('f1');
+    // 相机出的凭证：清单读得出来，但没有自述为算法生成。
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      c2pa: {
+        ...sampleCredential,
+        declaresAi: false,
+        agents: ['示例相机'],
+        sourceTypes: ['digitalCapture'],
+      },
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    expect(await screen.findByText('这份图没有读到 AIGC 声明')).toBeVisible();
+    expect(screen.getByText('内容凭证已解析，未自述为 AI 生成')).toBeVisible();
+    expect(screen.getByText('来源类型：数码拍摄')).toBeVisible();
+    expect(screen.getByText('未发现声明', { selector: '.pill' })).toBeVisible();
+    expect(
+      screen.queryByText('内容凭证自述为 AI 生成（签名未验证）'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('内容凭证自述：AI 生成合成'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the processing stamp Chunjun leaves in re-encoded copies', async () => {
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+    });
+    const evidence = await service.fileEvidence('f1');
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      auxiliary: ['处理软件：纯钧 0.1.0'],
+      hasXmp: true,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    // 只是“经纯钧处理过”的记录：不算 AIGC 声明，页面上仍是未发现声明。
+    expect(await screen.findByText('处理软件：纯钧 0.1.0')).toBeVisible();
+    expect(
+      screen.getByText('辅助来源信息', { selector: 'strong' }),
+    ).toBeVisible();
+    expect(screen.getByText('这份图没有读到 AIGC 声明')).toBeVisible();
+    expect(screen.getByText('未发现声明', { selector: '.pill' })).toBeVisible();
+  });
+
+  it('re-encodes an AI self-declared credential without a special notice', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+      startExport,
+    });
+    const evidence = await service.fileEvidence('f1');
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      c2pa: sampleCredential,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    // 副本不再带这份声明，但这是重编码的正常结果，不算恶意移除：照常导出。
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(startExport).toHaveBeenCalledWith(
+      [
+        {
+          id: 'f1',
+          edit: expect.objectContaining({ allowMetadataLoss: false }),
+        },
+      ],
+      true,
+      expect.any(Function),
+    );
+  });
+
+  it('warns that a personal declaration invalidates a credential kept in the copy', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const service = client({
+      pickImages: vi.fn().mockResolvedValue([{ ...sampleFile, format: 'png' }]),
+      startExport,
+    });
+    const evidence = await service.fileEvidence('f1');
+    service.fileEvidence = vi.fn().mockResolvedValue({
+      ...evidence,
+      c2pa: sampleCredential,
+    });
+    render(<App client={service} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加作者与版权' }));
+    fireEvent.change(screen.getByLabelText('作者'), {
+      target: { value: '测试作者' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存 1 张副本' }));
+    // 清单字节原样留下，但写入改变了文件字节：确认前明说凭证会失效，
+    // 不再说“已有的 AIGC 声明原样保留”。
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('原件的内容凭证清单会原样留在副本里');
+    expect(dialog).toHaveTextContent('凭证会因与文件内容对不上而失效');
+    expect(dialog).not.toHaveTextContent('AIGC 声明原样保留');
+    fireEvent.click(screen.getByRole('button', { name: '确认并导出' }));
+    await waitFor(() =>
+      expect(startExport).toHaveBeenCalledWith(
+        [
+          {
+            id: 'f1',
+            edit: expect.objectContaining({
+              metadataOnly: true,
+              metadataPolicy: 'addGeneric',
+              author: '测试作者',
+            }),
+          },
+        ],
+        true,
+        expect.any(Function),
+      ),
+    );
   });
 
   it('lists per-file results and offers preview, copy and reveal actions', async () => {
@@ -1324,4 +1762,29 @@ const sampleFile = {
   animated: false,
   pages: 1,
   hasAlpha: false,
+};
+
+/** 一份平台写入的声明，只用来验证检测展示与导出前阻断。 */
+const sampleDeclaration = {
+  label: '1',
+  contentProducer: '示例平台',
+  produceId: 'platform-produce-001',
+  reservedCode1: '',
+  contentPropagator: '',
+  propagateId: '',
+  reservedCode2: '',
+};
+
+/** 一份只读解析出的内容凭证清单：清单自述来源为训练算法生成的媒体。签名未验证。 */
+const sampleCredential = {
+  present: true,
+  signature: '存在，未验证',
+  trust: '未建立',
+  remote: '未验证',
+  parsed: true,
+  declaresAi: true,
+  generator: '示例生成服务',
+  agents: ['示例绘图工具 1.0'],
+  sourceTypes: ['trainedAlgorithmicMedia'],
+  actions: ['c2pa.created'],
 };

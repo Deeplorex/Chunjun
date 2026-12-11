@@ -698,10 +698,6 @@ select:focus-visible,
 .field-table p span:first-child {
   color: var(--cj-muted);
 }
-.evidence-block {
-  display: grid;
-  gap: 10px;
-}
 
 /* Inspector -------------------------------------------------------------- */
 .inspector {
@@ -793,6 +789,21 @@ select:focus-visible,
 .field select:disabled {
   background-color: var(--cj-rail);
   color: var(--cj-muted);
+}
+/* 聚焦时自身边框变色，不再在控件外圈另画 outline 框。 */
+.field input:focus-visible,
+.field select:focus-visible {
+  outline: none;
+  border-color: var(--cj-accent);
+}
+/* 边框画在容器上的输入组：聚焦时整组边框变色，内层 input 不再套圈。 */
+.inline-input:focus-within,
+.input-suffix:focus-within {
+  border-color: var(--cj-accent);
+}
+.inline-input input:focus-visible,
+.input-suffix input:focus-visible {
+  outline: none;
 }
 .field small {
   font: 400 12px/18px var(--cj-font);
@@ -903,10 +914,6 @@ select:focus-visible,
 }
 .check.is-disabled {
   color: var(--cj-muted);
-}
-.check-list {
-  display: grid;
-  gap: 8px;
 }
 .note {
   display: flex;

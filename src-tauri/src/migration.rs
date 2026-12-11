@@ -36,7 +36,6 @@ pub struct SourceMetadata {
     pub xmp: Vec<Vec<u8>>,
     /// PNG 文本与色彩块的整块字节，PNG 目标逐字节复用。
     pub png_chunks: Vec<Vec<u8>>,
-    pub c2pa_clue: bool,
     /// 出现第二份 EXIF 段；无法安全合并，只能经用户确认后丢弃。
     pub duplicate_exif: bool,
     /// ICC 段序号不完整，拼不出完整档案。
@@ -54,7 +53,7 @@ pub struct SourceMetadata {
 }
 
 impl SourceMetadata {
-    /// 除 C2PA 线索外是否存在可迁移内容（C2PA 重编码必然失效，不算可迁移项）。
+    /// 是否存在可迁移内容。
     pub fn has_carriable(&self) -> bool {
         self.exif_tiff.is_some()
             || self.icc_raw.is_some()
@@ -100,10 +99,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 pub fn extract(bytes: &[u8], kind: Kind) -> SourceMetadata {
-    let mut meta = SourceMetadata {
-        c2pa_clue: bytes.windows(4).any(|window| window == b"c2pa"),
-        ..SourceMetadata::default()
-    };
+    let mut meta = SourceMetadata::default();
     match kind {
         Kind::Jpeg => extract_jpeg(bytes, &mut meta),
         Kind::Png => extract_png(bytes, &mut meta),
@@ -845,6 +841,8 @@ fn decompress_iccp(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// iTXt 的 XMP 载荷（标准未压缩形式与 zlib 压缩形式都支持）；非 XMP 返回 None。
+/// 标准布局是 keyword\0、压缩标志、压缩方法、语言标签\0、翻译关键字\0、正文；
+/// 旧版纯钧迁移时少写了翻译关键字的结尾 \0，这种文件里的声明仍要能读出来。
 fn png_itext_payload(data: &[u8]) -> Option<Vec<u8>> {
     if !data.starts_with(PNG_XMP_KEYWORD) || data.len() < PNG_XMP_KEYWORD.len() + 3 {
         return None;
@@ -852,8 +850,14 @@ fn png_itext_payload(data: &[u8]) -> Option<Vec<u8>> {
     let rest = &data[PNG_XMP_KEYWORD.len() + 1..]; // 跳过 keyword 与其结尾 \0
     let compressed = rest[0] == 1;
     let body = &rest[2..]; // 跳过压缩标志与压缩方法
-    let split = body.iter().position(|byte| *byte == 0)?;
-    let text = &body[split + 1..];
+    let language_end = body.iter().position(|byte| *byte == 0)?;
+    let after_language = &body[language_end + 1..];
+    let text = match after_language.iter().position(|byte| *byte == 0) {
+        Some(translated_end) => &after_language[translated_end + 1..],
+        // 旧版布局：语言标签为空，后面直接是正文，没有翻译关键字及其结尾 \0。
+        None if language_end == 0 => after_language,
+        None => return None,
+    };
     if !text.starts_with(b"<?xpacket") {
         return None;
     }
@@ -1103,7 +1107,7 @@ fn exif_fits_jpeg(tiff: &[u8]) -> bool {
 }
 
 /// XMP 包（含标准头）能否写进单个 JPEG APP1 段。
-fn xmp_fits_jpeg(packet: &[u8]) -> bool {
+pub(crate) fn xmp_fits_jpeg(packet: &[u8]) -> bool {
     packet.len() + XMP_HEADER.len() <= JPEG_SEGMENT_MAX
 }
 
@@ -1193,6 +1197,16 @@ pub struct Carried {
     expected_icc: Option<Vec<u8>>,
     expected_xmp: Vec<Vec<u8>>,
     expected_png_chunks: Vec<Vec<u8>>,
+}
+
+impl Carried {
+    /// 改写个人声明时源 XMP 不迁移，新包在迁移前已由调用方写入；
+    /// 复检期望改为"写入后提取到的包"，而不是空。
+    pub fn with_expected_xmp(mut self, packets: Vec<Vec<u8>>) -> Self {
+        self.xmp_packets = packets.len();
+        self.expected_xmp = packets;
+        self
+    }
 }
 
 /// 把源容器迁移进刚编码完成的目标字节。调用前须先经 `uncarrivable` 确认
@@ -1286,8 +1300,9 @@ pub fn carry_into(
             chunks.extend(source.png_chunks.iter().cloned());
             if include_xmp {
                 for packet in &source.xmp {
+                    // 标准 iTXt 布局：keyword\0、压缩标志与方法、空语言标签\0、空翻译关键字\0。
                     let mut data = PNG_XMP_KEYWORD.to_vec();
-                    data.extend_from_slice(&[0, 0, 0, 0]);
+                    data.extend_from_slice(&[0, 0, 0, 0, 0]);
                     data.extend_from_slice(packet);
                     chunks.push(png_chunk(b"iTXt", &data));
                 }
@@ -1446,8 +1461,9 @@ pub(crate) mod fixtures {
     /// 未公开厂商标签的越界值图案；TIFF 源夹具以它开头以便断言逐字节保留。
     pub(crate) const VENDOR_MARK: [u8; 8] = [0x5A, 0xC6, 0x12, 0xAA, 0x99, 0x37, 0x21, 0x08];
 
-    pub(crate) fn known_xmp() -> Vec<u8> {
-        "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:AIGC=\"http://www.tc260.org.cn/ns/AIGC/1.0/\"><rdf:Description rdf:about=\"\"><AIGC:Label>1</AIGC:Label><AIGC:ContentProducer>即梦/豆包</AIGC:ContentProducer><AIGC:ProduceID>chunjun-produce-1</AIGC:ProduceID></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>".as_bytes().to_vec()
+    /// 一份平台写入的 AIGC 声明包。迁移测试只把它当作任意 XMP 内容，验证逐字节搬运。
+    pub(crate) fn sample_xmp() -> Vec<u8> {
+        "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:AIGC=\"http://www.tc260.org.cn/ns/AIGC/1.0/\"><rdf:Description rdf:about=\"\"><AIGC:Label>1</AIGC:Label><AIGC:ContentProducer>示例平台</AIGC:ContentProducer><AIGC:ProduceID>platform-produce-001</AIGC:ProduceID></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>".as_bytes().to_vec()
     }
 
     fn base_image() -> ImageBuffer<Rgb<u8>, Vec<u8>> {
@@ -1522,7 +1538,7 @@ pub(crate) mod fixtures {
         }
         if let Some(packet) = xmp {
             let mut data = PNG_XMP_KEYWORD.to_vec();
-            data.extend_from_slice(&[0, 0, 0, 0]);
+            data.extend_from_slice(&[0, 0, 0, 0, 0]);
             data.extend_from_slice(packet);
             chunks.push(png_chunk(b"iTXt", &data));
         }
@@ -1860,7 +1876,7 @@ mod tests {
             &jpeg_with(
                 Some(&tiff_exif(6, 32, 24)),
                 Some(&fake_icc()),
-                Some(&known_xmp()),
+                Some(&sample_xmp()),
             ),
             Kind::Jpeg,
         );
@@ -1879,7 +1895,7 @@ mod tests {
             .windows(b"Chunjun Test Camera".len())
             .any(|w| w == b"Chunjun Test Camera"));
         assert_eq!(out.icc_raw.unwrap(), fake_icc());
-        assert_eq!(out.xmp, vec![known_xmp()]);
+        assert_eq!(out.xmp, vec![sample_xmp()]);
         assert_eq!(carried.exif_fields, 6);
     }
 
@@ -1900,7 +1916,7 @@ mod tests {
             &jpeg_with(
                 Some(&tiff_exif(1, 32, 24)),
                 Some(&fake_icc()),
-                Some(&known_xmp()),
+                Some(&sample_xmp()),
             ),
             Kind::Jpeg,
         );
@@ -1910,7 +1926,7 @@ mod tests {
         let out = extract(&encoded, Kind::Png);
         assert!(out.exif_tiff.is_some());
         assert_eq!(out.icc_raw, Some(fake_icc()));
-        assert_eq!(out.xmp, vec![known_xmp()]);
+        assert_eq!(out.xmp, vec![sample_xmp()]);
     }
 
     #[test]
@@ -1918,7 +1934,7 @@ mod tests {
         let bytes = png_with(
             Some(&tiff_exif(1, 32, 24)),
             Some(&fake_icc()),
-            Some(&known_xmp()),
+            Some(&sample_xmp()),
             Some((b"gAMA", b"\x00\x00\x80\x9a")),
         );
         let source = extract(&bytes, Kind::Png);
@@ -1948,6 +1964,31 @@ mod tests {
         let list = uncarrivable(&source, Kind::Jpeg, true);
         assert!(list.iter().any(|item| item.contains("PNG 文本字段")));
         assert!(uncarrivable(&source, Kind::Png, true).is_empty());
+    }
+
+    #[test]
+    fn legacy_xmp_itext_without_translated_keyword_terminator_is_still_read() {
+        // 旧版纯钧迁移 XMP 时少写了翻译关键字的结尾 \0；这些文件里的声明仍必须能读出并继续迁移。
+        let packet = sample_xmp();
+        let mut data = PNG_XMP_KEYWORD.to_vec();
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        data.extend_from_slice(&packet);
+        let base = base_png();
+        let mut legacy = base[..base.len() - 12].to_vec();
+        legacy.extend(png_chunk(b"iTXt", &data));
+        legacy.extend_from_slice(&base[base.len() - 12..]);
+        let source = extract(&legacy, Kind::Png);
+        assert_eq!(source.xmp, vec![packet.clone()]);
+
+        // 新写出的块是标准布局：五个 \0 之后才是 xpacket。
+        let mut encoded = base_png();
+        let carried = carry_into(&mut encoded, Kind::Png, &source, true, 1, (32, 24)).unwrap();
+        let standard = [PNG_XMP_KEYWORD, &[0; 5]].concat();
+        assert!(encoded
+            .windows(standard.len())
+            .any(|window| window == standard));
+        assert_eq!(extract(&encoded, Kind::Png).xmp, vec![packet]);
+        verify(&encoded, Kind::Png, &carried).unwrap();
     }
 
     #[test]
@@ -2044,13 +2085,13 @@ mod tests {
     }
 
     #[test]
-    fn c2pa_clue_is_detected_but_never_carried() {
+    fn c2pa_clue_is_never_carried() {
         // 注释段（COM）里的 c2pa 线索不属于任何可迁移容器，重编码后不应出现。
+        // 用户已确认这不属于恶意移除，纯钧不迁移它，也不为此提示。
         let mut bytes = base_jpeg();
         let segment = jpeg_segment(0xFE, b"c2pa clue in comment segment").unwrap();
         jpeg_insert_after_app0(&mut bytes, &[segment]).unwrap();
         let source = extract(&bytes, Kind::Jpeg);
-        assert!(source.c2pa_clue);
         assert!(!source.has_carriable());
         let mut encoded = base_png();
         carry_into(&mut encoded, Kind::Png, &source, true, 1, (32, 24)).unwrap();
@@ -2102,7 +2143,7 @@ mod tests {
 
     #[test]
     fn tiff_source_carries_ifd0_exif_icc_and_xmp() {
-        let xmp = known_xmp();
+        let xmp = sample_xmp();
         let bytes = tiff_source(6, Some(&xmp), Some(&fake_icc()), 8, false);
         let source = extract(&bytes, Kind::Tiff);
         assert!(!source.exif_unreadable);
@@ -2130,7 +2171,7 @@ mod tests {
 
     #[test]
     fn interleaved_tiff_layout_is_relocated_without_pixel_bytes() {
-        let bytes = tiff_source(1, Some(&known_xmp()), None, 8, true);
+        let bytes = tiff_source(1, Some(&sample_xmp()), None, 8, true);
         let source = extract(&bytes, Kind::Tiff);
         assert!(!source.tiff_layout_unsafe);
         let payload = source.exif_tiff.clone().expect("交错布局应重排迁移");
@@ -2179,7 +2220,7 @@ mod tests {
 
     #[test]
     fn gif_xmp_extension_block_is_reassembled_and_carried() {
-        let packet = known_xmp(); // 超过 255 字节，必须跨子块重组
+        let packet = sample_xmp(); // 超过 255 字节，必须跨子块重组
         assert!(packet.len() > 255);
         let bytes = gif_with(Some(&packet), false);
         let source = extract(&bytes, Kind::Gif);
@@ -2193,7 +2234,7 @@ mod tests {
 
     #[test]
     fn truncated_gif_xmp_is_reported_not_guessed() {
-        let bytes = gif_with(Some(&known_xmp()), true);
+        let bytes = gif_with(Some(&sample_xmp()), true);
         let source = extract(&bytes, Kind::Gif);
         assert!(source.xmp_broken);
         assert!(source.xmp.is_empty());
@@ -2204,7 +2245,7 @@ mod tests {
 
     #[test]
     fn svg_xpacket_is_extracted_and_carried_into_png() {
-        let packet = known_xmp();
+        let packet = sample_xmp();
         let bytes = svg_with(Some(&packet));
         let source = extract(&bytes, Kind::Svg);
         assert_eq!(source.xmp, vec![packet.clone()]);

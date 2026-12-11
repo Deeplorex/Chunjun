@@ -28,10 +28,20 @@ export interface Evidence {
   aigc: AigcFields | null;
   auxiliary: string[];
   c2pa: {
+    /** 文件里出现过 c2pa 字节。只是线索，不说明有可读的清单。 */
     present: boolean;
     signature: string;
     trust: string;
     remote: string;
+    /** 清单已结构化读出。只读解析，不含签名验证。 */
+    parsed: boolean;
+    /** 清单自述来源类型为训练算法生成的媒体。这是清单的说法，不是纯钧的鉴定结论。 */
+    declaresAi: boolean;
+    /** 以下四项是清单的自述，未验证；没解析出清单时为空。 */
+    generator: string;
+    agents: string[];
+    sourceTypes: string[];
+    actions: string[];
   };
   icc: string;
   orientation: number;
@@ -45,6 +55,8 @@ export interface Evidence {
   hasTextChunks: boolean;
   /** 是否存在 PNG 色彩块（gAMA/sRGB 等）。 */
   hasColorChunks: boolean;
+  /** AIGC 声明是否存放在 PNG 文本块里（这种载体迁不进 JPEG 副本）。 */
+  aigcInTextChunk: boolean;
 }
 
 export interface EditDraft {
@@ -90,16 +102,13 @@ export interface EditDraft {
   fontSize: number;
   watermarkColor: string;
   margin: number;
-  metadataPolicy:
-    'keep' | 'addGeneric' | 'addAigc' | 'replaceAigc' | 'deleteFields';
-  /** 用户确认丢弃目标格式无法承载的元数据后置真；Rust 仍是最终门禁。 */
+  /** 纯钧只写用户自己的作者/版权/说明；AIGC 声明只读，不添加、不改写、不删除。 */
+  metadataPolicy: 'keep' | 'addGeneric';
+  /** 用户确认丢弃目标格式无法承载的元数据后置真；Rust 仍是最终门禁，且不能用来丢弃 AIGC 声明。 */
   allowMetadataLoss: boolean;
-  producer: string;
   author: string;
   copyright: string;
   description: string;
-  aigcLabel: '1' | '2' | '3';
-  deleteFields: string[];
   prefix: string;
   suffix: string;
   conflict: 'number' | 'skip' | 'replace';
@@ -269,12 +278,9 @@ export function defaultEdit(): EditDraft {
     margin: 24,
     metadataPolicy: 'keep',
     allowMetadataLoss: false,
-    producer: '',
     author: '',
     copyright: '',
     description: '',
-    aigcLabel: '1',
-    deleteFields: [],
     prefix: '',
     suffix: '_纯钧',
     conflict: 'number',

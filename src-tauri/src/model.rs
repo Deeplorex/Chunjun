@@ -66,7 +66,7 @@ pub struct FileRecord {
     pub has_alpha: bool,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AigcFields {
     pub label: String,
@@ -94,13 +94,23 @@ impl AigcFields {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct C2paStatus {
+    /// 文件里出现过 `c2pa` 字节。只是线索，不说明有可读的清单。
     pub present: bool,
     pub signature: String,
     pub trust: String,
     pub remote: String,
+    /// 清单已结构化读出。只读解析，不含签名验证。
+    pub parsed: bool,
+    /// 清单自述来源类型为训练算法生成的媒体。这是清单的说法，不是纯钧的鉴定结论。
+    pub declares_ai: bool,
+    /// 以下四项是清单的自述（来源类型、软件代理、生成方、做过的操作），未验证；没解析出清单时为空。
+    pub generator: String,
+    pub agents: Vec<String>,
+    pub source_types: Vec<String>,
+    pub actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +131,8 @@ pub struct Evidence {
     pub has_text_chunks: bool,
     /// 是否存在 PNG 色彩块（gAMA/sRGB 等）。
     pub has_color_chunks: bool,
+    /// AIGC 声明是否存放在 PNG 文本块里（这种载体迁不进 JPEG 副本）。
+    pub aigc_in_text_chunk: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -169,16 +181,15 @@ pub struct Edit {
     pub font_size: u32,
     pub watermark_color: String,
     pub margin: u32,
+    /// 只接受 keep 与 addGeneric：纯钧只写用户自己的作者/版权/说明，
+    /// 不添加、不改写、不删除 AIGC 声明。
     pub metadata_policy: String,
     /// 用户在导出确认中明确接受丢弃目标格式无法承载的元数据；Rust 侧仍是最终门禁。
+    /// 不能用来丢弃 AIGC 声明。
     pub allow_metadata_loss: bool,
-    /// AIGC 声明里的来源主体（ContentProducer）。空表示纯钧本地声明。
-    pub producer: String,
     pub author: String,
     pub copyright: String,
     pub description: String,
-    pub aigc_label: String,
-    pub delete_fields: Vec<String>,
     pub prefix: String,
     pub suffix: String,
     pub conflict: String,
@@ -232,12 +243,9 @@ impl Default for Edit {
             margin: 24,
             metadata_policy: "keep".into(),
             allow_metadata_loss: false,
-            producer: String::new(),
             author: String::new(),
             copyright: String::new(),
             description: String::new(),
-            aigc_label: "1".into(),
-            delete_fields: Vec::new(),
             prefix: String::new(),
             suffix: String::new(),
             conflict: "number".into(),
@@ -280,14 +288,10 @@ impl Edit {
         if !(8..=256).contains(&self.font_size) {
             return Err("字号需要在 8 到 256 之间".into());
         }
-        if !matches!(
-            self.metadata_policy.as_str(),
-            "keep" | "addGeneric" | "addAigc" | "replaceAigc" | "deleteFields"
-        ) {
+        // 旧版草稿可能带着已移除的声明策略（addAigc/replaceAigc/deleteFields），
+        // 一律拒绝而不是当作保留，避免旧参数悄悄生效。
+        if !matches!(self.metadata_policy.as_str(), "keep" | "addGeneric") {
             return Err("元数据策略无效".into());
-        }
-        if !matches!(self.aigc_label.as_str(), "1" | "2" | "3") {
-            return Err("AIGC 标签只接受 1、2 或 3".into());
         }
         if !matches!(self.conflict.as_str(), "number" | "skip" | "replace") {
             return Err("重名策略无效".into());
@@ -303,9 +307,6 @@ impl Edit {
         }
         if self.watermark_text.chars().count() > 120 {
             return Err("明水印文字过长".into());
-        }
-        if self.producer.chars().count() > 40 {
-            return Err("声明主体名称过长".into());
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 # 工程开发与检查
 
-当前已含图片处理核心代码与受限元数据直写；验收和未完成项见 `docs/reviews/2026-11-04.md`。环境为 Windows 11、MSVC C++ 构建工具及 Windows SDK、WebView2、Rust 1.98.0（rustfmt/clippy）、Node 24.18.0、pnpm 9.15.0。版本由 `rust-toolchain.toml`、`.node-version`、package 与锁文件固定。运行不需要 API Key 或账号。
+当前已含图片处理核心代码、AIGC 声明只读检测（含 C2PA 清单只读解析）、作者/版权声明写入（不添加、不改写、不删除 AIGC 声明）与重编码副本的处理软件标识；验收和未完成项见 `docs/reviews/2026-11-04.md`。环境为 Windows 11、MSVC C++ 构建工具及 Windows SDK、WebView2、Rust 1.98.0（rustfmt/clippy）、Node 24.18.0、pnpm 9.15.0。版本由 `rust-toolchain.toml`、`.node-version`、package 与锁文件固定。运行不需要 API Key 或账号。
 
 首次执行 `pnpm install --frozen-lockfile` 后，`pnpm dev` 打开原生桌面框架。安装自动设置本仓库 `.githooks`，不改变全局 Git。`pnpm dev:web` 只预览框架，明确显示浏览器状态，不模拟桌面连接成功。
 

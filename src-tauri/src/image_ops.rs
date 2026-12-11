@@ -336,6 +336,10 @@ pub fn process_with_stage(
         );
     }
     let output_kind = output_kind(edit, kind);
+    // 声明迁不进 JPEG/PNG 之外的副本。先于"确认丢弃"的提示拒绝，不给出删标识的选项。
+    if !matches!(output_kind, Kind::Jpeg | Kind::Png) && declaration(original, kind).is_some() {
+        return Err(declaration_lost(output_kind));
+    }
     stage("编码", 0.45);
     let (mut encoded, mut note) = encode_with_target(&image, output_kind, edit, stage)?;
     stage("校验结果", 0.9);
@@ -356,17 +360,17 @@ pub fn process_with_stage(
             encoded.len()
         );
     }
+    // 真的重编码了才带纯钧的处理标识；下面保留原文件字节的分支不算重编码。
+    let reencoded = encoded != original;
     let meta = MetaEdit {
         policy: edit.metadata_policy.clone(),
         author: edit.author.clone(),
         copyright: edit.copyright.clone(),
         description: edit.description.clone(),
-        aigc_label: edit.aigc_label.clone(),
-        producer: edit.producer.clone(),
-        delete_fields: edit.delete_fields.clone(),
+        stamp: reencoded && matches!(output_kind, Kind::Jpeg | Kind::Png),
     };
     let include_xmp = meta.policy == "keep";
-    let source_containers = if encoded != original {
+    let mut source_containers = if reencoded {
         let mut containers = migration::extract(original, kind);
         // 多页 TIFF 选了第 2 页及以后：EXIF/ICC 属于第 1 页的 IFD0，不能张冠李戴
         // 地挂到所选页的副本上；XMP 是文档级声明，仍然迁移。
@@ -390,12 +394,21 @@ pub fn process_with_stage(
             metadata::ensure_editable_xmp(original, kind)?;
         }
     }
+    // 源 XMP 随副本迁移时，处理标识写进迁移的包；改写个人声明时标识由新包自带。
+    // 两种情况导出后都要回读。
+    let mut stamp_state = None;
+    if meta.stamp {
+        stamp_state = Some(match source_containers.as_mut() {
+            Some(containers) if include_xmp => add_tool_stamp(containers, output_kind),
+            _ => ToolStamp::default(),
+        });
+    }
     if !include_xmp {
         encoded = metadata::apply_metadata(&encoded, output_kind, &meta)?;
     }
     if let Some(containers) = source_containers.as_ref() {
         // 容器迁移：EXIF/ICC/XMP 与 PNG 文本、色彩块逐字节搬运，写入后立即复检。
-        if containers.has_carriable() || containers.c2pa_clue {
+        if containers.has_carriable() {
             let uncarrivable = migration::uncarrivable(containers, output_kind, include_xmp);
             if !uncarrivable.is_empty() && !edit.allow_metadata_loss {
                 return Err(format!(
@@ -407,6 +420,9 @@ pub fn process_with_stage(
             let mut migrated = String::new();
             if matches!(output_kind, Kind::Jpeg | Kind::Png) {
                 let orientation_observed = metadata::read_orientation(original);
+                // 改写个人声明时源 XMP 不迁移，新包已先写入；复检期望取迁移前提取到的这些包。
+                let written_xmp =
+                    (!include_xmp).then(|| migration::extract(&encoded, output_kind).xmp);
                 let carried = migration::carry_into(
                     &mut encoded,
                     output_kind,
@@ -415,6 +431,10 @@ pub fn process_with_stage(
                     orientation_observed,
                     (image.width(), image.height()),
                 )?;
+                let carried = match written_xmp {
+                    Some(packets) => carried.with_expected_xmp(packets),
+                    None => carried,
+                };
                 migration::verify(&encoded, output_kind, &carried)?;
                 let mut parts = Vec::new();
                 if carried.exif_fields > 0 {
@@ -423,8 +443,11 @@ pub fn process_with_stage(
                 if carried.icc {
                     parts.push("ICC 色彩配置".into());
                 }
-                if carried.xmp_packets > 0 {
-                    parts.push(format!("XMP（{} 包）", carried.xmp_packets));
+                // 单独补的那份处理标识不算“迁移来的 XMP”，在后面单独说明。
+                let migrated_packets = carried.xmp_packets
+                    - usize::from(stamp_state.as_ref().is_some_and(|state| state.own_packet));
+                if migrated_packets > 0 {
+                    parts.push(format!("XMP（{migrated_packets} 包）"));
                 }
                 if carried.png_chunks > 0 {
                     parts.push(format!("PNG 文本/色彩块（{} 项）", carried.png_chunks));
@@ -436,11 +459,6 @@ pub fn process_with_stage(
             if !uncarrivable.is_empty() {
                 migrated.push_str(&format!("已按确认不保留：{}。", uncarrivable.join("、")));
             }
-            if containers.c2pa_clue {
-                migrated.push_str(
-                    "原件的 C2PA 字节线索不随副本保留：重编码使内容凭证失效，其签名本就未验证。",
-                );
-            }
             if !migrated.is_empty() {
                 note = if note.is_empty() {
                     migrated
@@ -450,28 +468,39 @@ pub fn process_with_stage(
             }
         }
     }
+    // 元数据写完后再比一次：处理标识或迁入的字段可能让结果反超源文件。“不更大”以最终
+    // 字节为准，这时保留源文件字节——也就没有重编码，不再带处理标识。
+    let mut kept_original = false;
+    if edit.keep_smaller
+        && !geometry_changed(edit)
+        && output_kind == kind
+        && meta.policy == "keep"
+        && encoded.len() >= original.len()
+    {
+        encoded = original.to_vec();
+        note = "重新编码没有更小，已保留较小的源文件字节".into();
+        kept_original = true;
+    }
+    // 处理标识导出后回读：写了就必须读得回来，写不进去要在结果里说明，不能悄悄没有。
+    if let Some(state) = stamp_state.filter(|_| !kept_original) {
+        if metadata::has_tool_stamp(&encoded, output_kind) {
+            let text = if state.already {
+                "原件的处理标识已随副本保留并复检。"
+            } else {
+                "已写入纯钧处理标识并复检。"
+            };
+            append_note(&mut note, text);
+        } else if let Some(reason) = state.skipped {
+            append_note(&mut note, &format!("未能写入纯钧处理标识：{reason}。"));
+        } else {
+            return Err("纯钧处理标识写入后未能回读，已取消导出".into());
+        }
+    }
     below = target > 0 && encoded.len() as u64 > target;
     if below && !note.contains("这不是达标") {
         note = format!("{note} 最终文件 {} 字节，未达到目标体积。", encoded.len());
     }
-    if !edit.producer.trim().is_empty()
-        && edit.metadata_policy != "keep"
-        && edit.metadata_policy != "addGeneric"
-    {
-        note = format!(
-            "{} 声明主体「{}」由本地写入，纯钧不做核验；编号仍是 chunjun 前缀，不是厂商原始编号。",
-            if note.is_empty() { "" } else { " " },
-            edit.producer.trim()
-        );
-    }
-    let evidence = metadata::read_evidence(&encoded);
-    if evidence
-        .aigc
-        .as_ref()
-        .is_some_and(|fields| fields.produce_id.starts_with("chunjun-"))
-    {
-        note = format!("{note} 编号属于纯钧，不是原厂编号。");
-    }
+    ensure_declaration_carried(original, kind, &encoded, output_kind)?;
     let preview = if output_kind == Kind::Avif {
         note = format!("{note} AVIF 尚无解码器，预览为编码前像素；字节回读不代表解码复检。");
         preview_png(&image)?
@@ -490,6 +519,104 @@ pub fn process_with_stage(
     })
 }
 
+/// 纯钧处理标识的写入情况，用于结果说明与导出后的回读。
+#[derive(Default)]
+struct ToolStamp {
+    /// 迁移的包里原本就带纯钧的标识，这次只是随副本带走。
+    already: bool,
+    /// 标识是单独补的一份包，不算在迁移的 XMP 里。
+    own_packet: bool,
+    /// 没能写入时的原因。
+    skipped: Option<&'static str>,
+}
+
+/// 给随副本迁移的 XMP 加上纯钧的处理标识。只增不改：有 XMP 就追加在包末尾，
+/// 没有就补一份只含标识的包。写不进去时如实记下原因——标识不该让导出失败。
+fn add_tool_stamp(containers: &mut migration::SourceMetadata, target: Kind) -> ToolStamp {
+    let mut state = ToolStamp::default();
+    // JPEG 装不下的包会被丢弃（已经用户确认），标识不写进那种包里。
+    let index = containers
+        .xmp
+        .iter()
+        .position(|packet| target != Kind::Jpeg || migration::xmp_fits_jpeg(packet));
+    let Some(index) = index else {
+        containers.xmp.push(metadata::tool_packet().into_bytes());
+        state.own_packet = true;
+        return state;
+    };
+    match metadata::stamp_packet(&containers.xmp[index]) {
+        metadata::Stamped::Already => state.already = true,
+        metadata::Stamped::Skipped(reason) => state.skipped = Some(reason),
+        metadata::Stamped::Added(stamped) => {
+            // 追加后装不进 JPEG 单段：不为了标识把整份 XMP 挤出副本，改为单独补一份。
+            if target == Kind::Jpeg && !migration::xmp_fits_jpeg(&stamped) {
+                containers.xmp.push(metadata::tool_packet().into_bytes());
+                state.own_packet = true;
+            } else {
+                containers.xmp[index] = stamped;
+            }
+        }
+    }
+    state
+}
+
+/// 往结果说明后面接一句，已有内容时用空格隔开。
+fn append_note(note: &mut String, text: &str) {
+    if note.is_empty() {
+        note.push_str(text);
+    } else {
+        note.push(' ');
+        note.push_str(text);
+    }
+}
+
+/// 原件带 AIGC 声明时，副本必须原样带着。纯钧不添加、不改写、不删除生成合成内容标识，
+/// 所以换格式、丢弃元数据的确认都不能让声明缺失或变化；这是导出前的最后一道门禁。
+fn ensure_declaration_carried(
+    original: &[u8],
+    source_kind: Kind,
+    encoded: &[u8],
+    kind: Kind,
+) -> Result<(), String> {
+    let Some(before) = declaration(original, source_kind) else {
+        return Ok(());
+    };
+    match declaration(encoded, kind) {
+        Some(after) if after == before => Ok(()),
+        _ => Err(declaration_lost(kind)),
+    }
+}
+
+fn declaration_lost(kind: Kind) -> String {
+    // JPEG 带不了 PNG 文本块，这时再劝人“改用 JPEG”等于给出一条走不通的路。
+    let advice = match kind {
+        Kind::Jpeg => "请改用 PNG 目标。",
+        Kind::Png => "请改用仅改元数据的方式，不要转换格式。",
+        _ => "请改用 PNG 或 JPEG 目标。",
+    };
+    format!(
+        "{} 副本无法保留原件的 AIGC 声明；纯钧不删除、不改写生成合成内容标识，{advice}",
+        kind.label()
+    )
+}
+
+/// 声明的各种形式都带着 `ContentProducer` 或 `AIGC:` 字节，压缩的 `AIGC` 文本块至少留着
+/// 关键字；先做廉价的字节预筛，没有标记的文件不必重组 XMP、把整份字节转成文本再解析。
+fn declaration(bytes: &[u8], kind: Kind) -> Option<crate::model::AigcFields> {
+    const MARKERS: [&[u8]; 3] = [b"ContentProducer", b"AIGC:", b"AIGC\0"];
+    let marked = MARKERS.iter().any(|marker| {
+        bytes
+            .iter()
+            .enumerate()
+            .any(|(index, &byte)| byte == marker[0] && bytes[index..].starts_with(marker))
+    }) || metadata::has_utf16_producer(bytes);
+    if marked {
+        metadata::find_declaration(bytes, kind)
+    } else {
+        None
+    }
+}
+
 fn finish_bytes(
     bytes: Vec<u8>,
     kind: Kind,
@@ -502,14 +629,15 @@ fn finish_bytes(
         author: edit.author.clone(),
         copyright: edit.copyright.clone(),
         description: edit.description.clone(),
-        aigc_label: edit.aigc_label.clone(),
-        producer: edit.producer.clone(),
-        delete_fields: edit.delete_fields.clone(),
+        // 仅改元数据或保留原文件字节：没有重编码，不写处理标识。
+        stamp: false,
     };
     let encoded = if meta.policy == "keep" {
         bytes
     } else {
-        metadata::apply_metadata(&bytes, kind, &meta)?
+        let encoded = metadata::apply_metadata(&bytes, kind, &meta)?;
+        ensure_declaration_carried(&bytes, kind, &encoded, kind)?;
+        encoded
     };
     let image = decode(&encoded, kind, &Edit::default())
         .unwrap_or_else(|_| RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 0])));
@@ -1743,21 +1871,27 @@ mod tests {
         assert!(result.below_target, "写入声明后超标不能仍然声称达标");
     }
 
-    fn aigc_edit() -> MetaEdit {
+    fn generic_edit() -> MetaEdit {
         MetaEdit {
-            policy: "addAigc".into(),
-            author: String::new(),
+            policy: "addGeneric".into(),
+            author: "测试作者".into(),
             copyright: String::new(),
             description: String::new(),
-            aigc_label: "1".into(),
-            producer: String::new(),
-            delete_fields: Vec::new(),
+            stamp: false,
+        }
+    }
+
+    /// 源 XMP 经重编码后应有的样子：原有字节不动，末尾多出纯钧的处理标识。
+    fn stamped(packet: &[u8]) -> Vec<u8> {
+        match metadata::stamp_packet(packet) {
+            metadata::Stamped::Added(stamped) => stamped,
+            other => panic!("测试夹具应能追加处理标识：{other:?}"),
         }
     }
 
     #[test]
     fn reencoding_migrates_source_declarations_instead_of_losing_them() {
-        let bytes = metadata::apply_metadata(&jpeg_bytes(), Kind::Jpeg, &aigc_edit()).unwrap();
+        let bytes = metadata::apply_metadata(&jpeg_bytes(), Kind::Jpeg, &generic_edit()).unwrap();
         let source_packet = migration::extract(&bytes, Kind::Jpeg).xmp;
         assert!(!source_packet.is_empty());
         let result = process(
@@ -1771,17 +1905,18 @@ mod tests {
         )
         .unwrap();
         let out = migration::extract(&result.encoded, Kind::Jpeg);
-        assert_eq!(out.xmp, source_packet, "重编码必须逐字节携带 XMP 声明");
+        // 原包逐字节保留，末尾只多了纯钧的处理标识；个人声明本身不变。
+        assert_eq!(out.xmp, vec![stamped(&source_packet[0])]);
         assert!(result.message.contains("已迁移并复检"));
-        let aigc = metadata::read_evidence(&result.encoded)
-            .aigc
-            .expect("声明应可读回");
-        assert!(aigc.produce_id.starts_with("chunjun-"));
+        assert_eq!(
+            metadata::find_text_tag(&result.encoded, "dc:creator").as_deref(),
+            Some("测试作者")
+        );
     }
 
     #[test]
     fn webp_target_keeps_refusing_metadata_loss_until_explicitly_confirmed() {
-        let bytes = metadata::apply_metadata(&jpeg_bytes(), Kind::Jpeg, &aigc_edit()).unwrap();
+        let bytes = metadata::apply_metadata(&jpeg_bytes(), Kind::Jpeg, &generic_edit()).unwrap();
         let refused = process(
             &bytes,
             &Edit {
@@ -1809,12 +1944,534 @@ mod tests {
         assert!(confirmed.message.contains("已按确认不保留"));
     }
 
+    /// GB 45438 附录 B.2：PNG tEXt 块，块类型标识符为 AIGC。
+    fn png_with_aigc_text_chunk() -> Vec<u8> {
+        let mut data = b"AIGC\0".to_vec();
+        data.extend_from_slice(
+            r#"{"AIGC":{"Label":"1","ContentProducer":"示例平台","ProduceID":"platform-produce-001"}}"#
+                .as_bytes(),
+        );
+        crate::migration::fixtures::png_with(None, None, None, Some((b"tEXt", &data)))
+    }
+
+    #[test]
+    fn aigc_declaration_is_never_dropped_by_conversion() {
+        let bytes = png_with_aigc_text_chunk();
+        // 转 JPEG / WebP：即使确认丢弃元数据也拒绝，不提供删标识的出口。
+        for format in ["jpeg", "webp"] {
+            let edit = Edit {
+                keep_smaller: false,
+                output_format: format.into(),
+                allow_metadata_loss: true,
+                ..Edit::default()
+            };
+            let message = process(&bytes, &edit, Kind::Png, None).unwrap_err();
+            assert!(message.contains("AIGC 声明"), "{format}: {message}");
+        }
+        // 转 PNG 并写入作者、或只写入作者：声明都逐字节保留。
+        for metadata_only in [false, true] {
+            let edit = Edit {
+                metadata_only,
+                keep_smaller: false,
+                metadata_policy: "addGeneric".into(),
+                author: "我".into(),
+                ..Edit::default()
+            };
+            let result = process(&bytes, &edit, Kind::Png, None).unwrap();
+            let evidence = metadata::read_evidence(&result.encoded);
+            assert_eq!(
+                evidence.aigc.expect("声明必须随副本保留").produce_id,
+                "platform-produce-001"
+            );
+            assert!(evidence.aigc_in_text_chunk);
+            assert_eq!(
+                metadata::find_text_tag(&result.encoded, "dc:creator").as_deref(),
+                Some("我")
+            );
+        }
+    }
+
+    #[test]
+    fn credential_store_follows_only_untouched_pixels() {
+        // 带 C2PA 内容凭证清单的 PNG。
+        let store = crate::c2pa::fixtures::ai_store();
+        let chunk = crate::metadata::png_chunk(b"caBX", &store);
+        let bytes = crate::migration::fixtures::png_with(None, None, None, Some((b"caBX", &store)));
+        assert!(crate::c2pa::read(&bytes, Kind::Png).is_some());
+
+        // 仅改元数据、不写声明：副本与原件逐字节相同，凭证完好。
+        let untouched = process(
+            &bytes,
+            &Edit {
+                metadata_only: true,
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        assert_eq!(untouched.encoded, bytes);
+
+        // 写入作者：清单块逐字节留下，自述照样读得出。
+        // 清单的哈希绑定覆盖清单块以外的字节，所以写入后的副本上凭证不再能验证通过；
+        // 导出前的确认据此如实说明，不把它说成“原样保留”。
+        let authored = process(
+            &bytes,
+            &Edit {
+                metadata_only: true,
+                keep_smaller: false,
+                metadata_policy: "addGeneric".into(),
+                author: "我".into(),
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        assert_ne!(authored.encoded, bytes);
+        assert!(
+            authored
+                .encoded
+                .windows(chunk.len())
+                .any(|window| window == chunk.as_slice()),
+            "内容凭证清单块必须随副本保留"
+        );
+        assert_eq!(
+            crate::c2pa::read(&authored.encoded, Kind::Png),
+            Some(crate::c2pa::fixtures::ai_expected())
+        );
+
+        // 重编码：清单不迁移。导出前的确认对此另有说明。
+        let reencoded = process(
+            &bytes,
+            &Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        assert!(crate::c2pa::read(&reencoded.encoded, Kind::Png).is_none());
+    }
+
+    #[test]
+    fn reencoded_jpeg_and_png_carry_the_tool_stamp() {
+        let edit = Edit {
+            keep_smaller: false,
+            ..Edit::default()
+        };
+        for (bytes, kind) in [(jpeg_bytes(), Kind::Jpeg), (photo_png(16, 16), Kind::Png)] {
+            let result = process(&bytes, &edit, kind, None).unwrap();
+            // 确实重编码了，标识不是改在原件字节上的。
+            assert_ne!(result.encoded, bytes);
+            assert!(metadata::has_tool_stamp(&result.encoded, kind), "{kind:?}");
+            let evidence = metadata::read_evidence(&result.encoded);
+            assert_eq!(
+                evidence.auxiliary,
+                vec![format!("处理软件：{}", metadata::TOOL)]
+            );
+            assert!(evidence.aigc.is_none(), "处理标识不是 AIGC 声明");
+            let text = String::from_utf8_lossy(&result.encoded);
+            assert!(text.contains(&format!("xmp:CreatorTool=\"{}\"", metadata::TOOL)));
+            assert!(text.contains(&format!("tiff:ProcessingSoftware=\"{}\"", metadata::TOOL)));
+            assert!(!text.contains("AIGC"), "处理标识不得夹带任何 AIGC 表述");
+            assert!(
+                result.message.contains("已写入纯钧处理标识并复检"),
+                "{kind:?}: {}",
+                result.message
+            );
+        }
+    }
+
+    #[test]
+    fn untouched_copies_get_no_tool_stamp() {
+        // 仅改元数据：没有重编码，不写标识。
+        let edit = Edit {
+            metadata_only: true,
+            metadata_policy: "addGeneric".into(),
+            author: "我".into(),
+            ..Edit::default()
+        };
+        let result = process(&photo_png(16, 16), &edit, Kind::Png, None).unwrap();
+        assert!(!metadata::has_tool_stamp(&result.encoded, Kind::Png));
+        assert_eq!(
+            metadata::find_text_tag(&result.encoded, "dc:creator").as_deref(),
+            Some("我")
+        );
+        // WebP 输出不写任何元数据，也不写标识。
+        let edit = Edit {
+            keep_smaller: false,
+            output_format: "webp".into(),
+            ..Edit::default()
+        };
+        let result = process(&photo_png(16, 16), &edit, Kind::Png, None).unwrap();
+        assert!(!metadata::has_tool_stamp(&result.encoded, Kind::Webp));
+    }
+
+    #[test]
+    fn tool_stamp_never_touches_a_vendor_declaration() {
+        use crate::migration::fixtures;
+        let xmp = fixtures::sample_xmp();
+        let cases = [
+            (
+                fixtures::jpeg_with(None, None, Some(&xmp)),
+                Kind::Jpeg,
+                "keep",
+            ),
+            (
+                fixtures::png_with(None, None, Some(&xmp), None),
+                Kind::Png,
+                "keep",
+            ),
+            // 换格式：声明随包走，标识照样写。
+            (
+                fixtures::jpeg_with(None, None, Some(&xmp)),
+                Kind::Jpeg,
+                "png",
+            ),
+        ];
+        for (bytes, kind, format) in cases {
+            let before = metadata::find_declaration(&bytes, kind).expect("夹具应带声明");
+            let edit = Edit {
+                keep_smaller: false,
+                output_format: format.into(),
+                ..Edit::default()
+            };
+            let result = process(&bytes, &edit, kind, None).unwrap();
+            let target = result.kind;
+            assert_eq!(
+                before,
+                metadata::find_declaration(&result.encoded, target).expect("声明必须随副本保留")
+            );
+            // 原有字节原封不动，末尾只多了纯钧的一段。
+            assert_eq!(
+                migration::extract(&result.encoded, target).xmp,
+                vec![stamped(&xmp)],
+                "{kind:?} → {target:?}"
+            );
+            // 再经纯钧导出一次：标识不叠加，说明里也不会说成新写入。
+            let edit = Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            };
+            let again = process(&result.encoded, &edit, target, None).unwrap();
+            assert_eq!(
+                migration::extract(&again.encoded, target).xmp,
+                vec![stamped(&xmp)],
+                "{target:?}: 标识不应重复"
+            );
+            assert!(
+                again.message.contains("原件的处理标识已随副本保留并复检"),
+                "{}",
+                again.message
+            );
+        }
+    }
+
+    #[test]
+    fn tool_stamp_that_cannot_be_written_is_reported_not_silently_missing() {
+        use crate::migration::fixtures;
+        // 别家已写了处理软件字段：不叠加同名属性，但结果说明里要讲清楚。
+        let xmp = String::from_utf8(fixtures::sample_xmp())
+            .unwrap()
+            .replace(
+                "<rdf:Description rdf:about=\"\">",
+                "<rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:ProcessingSoftware=\"示例修图\">",
+            )
+            .into_bytes();
+        let bytes = fixtures::png_with(None, None, Some(&xmp), None);
+        let result = process(
+            &bytes,
+            &Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        assert!(!metadata::has_tool_stamp(&result.encoded, Kind::Png));
+        assert_eq!(
+            migration::extract(&result.encoded, Kind::Png).xmp,
+            vec![xmp],
+            "写不了标识时原有 XMP 一个字节不动"
+        );
+        assert!(
+            result.message.contains("未能写入纯钧处理标识"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn tool_stamp_does_not_push_a_full_jpeg_xmp_out_of_the_copy() {
+        use crate::migration::fixtures;
+        // 一份装得进 JPEG 单段、但再追加标识就超限的 XMP：标识另起一份小包，
+        // 不为了标识把原件的整份 XMP 挤出副本。
+        const ID: &[u8] = b"platform-produce-001";
+        let base = fixtures::sample_xmp();
+        let pad = 65533 - 29 - 40 - base.len();
+        let at = base.windows(ID.len()).position(|w| w == ID).unwrap() + ID.len();
+        let mut full = base.clone();
+        full.splice(at..at, std::iter::repeat_n(b'A', pad));
+        assert!(migration::xmp_fits_jpeg(&full));
+        assert!(!migration::xmp_fits_jpeg(&stamped(&full)));
+        let bytes = fixtures::jpeg_with(None, None, Some(&full));
+        let result = process(
+            &bytes,
+            &Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Jpeg,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            migration::extract(&result.encoded, Kind::Jpeg).xmp,
+            vec![full, metadata::tool_packet().into_bytes()]
+        );
+        assert!(result.message.contains("已写入纯钧处理标识并复检"));
+        // “迁移的 XMP”仍按原件那一份计数，标识不混在里面。
+        assert!(result.message.contains("XMP（1 包）"), "{}", result.message);
+    }
+
+    #[test]
+    fn personal_declaration_reencode_carries_the_tool_stamp_and_keeps_it_on_edit() {
+        let result = process(
+            &photo_png(16, 16),
+            &Edit {
+                keep_smaller: false,
+                metadata_policy: "addGeneric".into(),
+                author: "我".into(),
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        // 与“仅改元数据写作者，再按重编码规则补标识”得到的是同一种包。
+        let plain =
+            metadata::apply_metadata(&photo_png(16, 16), Kind::Png, &generic_edit_with("我", ""))
+                .unwrap();
+        let expected = stamped(&migration::extract(&plain, Kind::Png).xmp[0]);
+        assert_eq!(
+            migration::extract(&result.encoded, Kind::Png).xmp,
+            vec![expected]
+        );
+        assert!(
+            result.message.contains("已写入纯钧处理标识并复检"),
+            "{}",
+            result.message
+        );
+        // 之后仅改元数据补上版权：仍是已知包，标识跟着走，不被门禁拒绝。
+        let updated = process(
+            &result.encoded,
+            &Edit {
+                metadata_only: true,
+                metadata_policy: "addGeneric".into(),
+                copyright: "版权".into(),
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        let plain = metadata::apply_metadata(
+            &photo_png(16, 16),
+            Kind::Png,
+            &generic_edit_with("我", "版权"),
+        )
+        .unwrap();
+        let expected = stamped(&migration::extract(&plain, Kind::Png).xmp[0]);
+        assert_eq!(
+            migration::extract(&updated.encoded, Kind::Png).xmp,
+            vec![expected]
+        );
+        assert!(!updated.message.contains("已写入纯钧处理标识"));
+    }
+
+    #[test]
+    fn tool_stamp_never_makes_the_copy_larger_when_keep_smaller_is_on() {
+        let original = jpeg_bytes();
+        let kept = process(&original, &Edit::default(), Kind::Jpeg, None).unwrap();
+        assert!(kept.encoded.len() <= original.len());
+        // 开着“不更大”时保留了源文件字节：没有重编码，也就没有标识。
+        assert_eq!(kept.encoded, original);
+        assert!(!metadata::has_tool_stamp(&kept.encoded, Kind::Jpeg));
+        // 画质 60 时重编码本身更小，但加上标识会反超源文件：以最终字节为准，照样保留源文件。
+        let smaller = process(
+            &original,
+            &Edit {
+                quality: 60,
+                ..Edit::default()
+            },
+            Kind::Jpeg,
+            None,
+        )
+        .unwrap();
+        assert_eq!(smaller.encoded, original);
+        assert!(smaller.message.contains("已保留较小的源文件字节"));
+        // 关掉后确实重编码并带上标识，哪怕结果比源文件大。
+        let forced = process(
+            &original,
+            &Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Jpeg,
+            None,
+        )
+        .unwrap();
+        assert!(metadata::has_tool_stamp(&forced.encoded, Kind::Jpeg));
+        assert_ne!(forced.encoded, original);
+    }
+
+    fn generic_edit_with(author: &str, copyright: &str) -> MetaEdit {
+        MetaEdit {
+            policy: "addGeneric".into(),
+            author: author.into(),
+            copyright: copyright.into(),
+            description: String::new(),
+            stamp: false,
+        }
+    }
+
+    #[test]
+    fn unreadable_declaration_is_not_dropped_silently() {
+        // 压缩的 AIGC 文本块：字段读不出来，但关键字说明这里有标识，门禁不能因此放行。
+        let data: &[u8] = b"AIGC\0\0\x78\x9c\x00\x01\x02";
+        let chunk = crate::metadata::png_chunk(b"zTXt", data);
+        let bytes = crate::migration::fixtures::png_with(None, None, None, Some((b"zTXt", data)));
+        assert!(metadata::read_evidence(&bytes)
+            .aigc
+            .expect("关键字即视为存在")
+            .is_empty());
+        for format in ["jpeg", "webp"] {
+            let edit = Edit {
+                keep_smaller: false,
+                output_format: format.into(),
+                allow_metadata_loss: true,
+                ..Edit::default()
+            };
+            let message = process(&bytes, &edit, Kind::Png, None).unwrap_err();
+            assert!(message.contains("AIGC 声明"), "{format}: {message}");
+        }
+        // 留得住它的目标照常放行：文本块逐字节随副本走。
+        let result = process(
+            &bytes,
+            &Edit {
+                keep_smaller: false,
+                ..Edit::default()
+            },
+            Kind::Png,
+            None,
+        )
+        .unwrap();
+        assert!(
+            result
+                .encoded
+                .windows(chunk.len())
+                .any(|window| window == chunk.as_slice()),
+            "压缩的 AIGC 文本块必须随 PNG 副本保留"
+        );
+    }
+
+    #[test]
+    fn legacy_declaration_policies_are_rejected_and_generic_writes_no_aigc() {
+        let bytes = photo_png(16, 16);
+        // 旧版草稿会带着已移除的策略和字段：策略一律拒绝，不当成保留也不执行。
+        for policy in ["addAigc", "replaceAigc", "deleteFields"] {
+            let edit: Edit = serde_json::from_value(serde_json::json!({
+                "metadataPolicy": policy, "producer": "冒名平台", "aigcLabel": "1",
+                "deleteFields": ["Label"], "quality": 60, "keepSmaller": false
+            }))
+            .unwrap();
+            let message = process(&bytes, &edit, Kind::Png, None).unwrap_err();
+            assert!(message.contains("元数据策略无效"), "{policy}: {message}");
+        }
+        // 残留的厂商字段被忽略：个人声明照常写入，但不夹带任何 AIGC 内容。
+        let edit: Edit = serde_json::from_value(serde_json::json!({
+            "metadataPolicy": "addGeneric", "author": "我", "producer": "冒名平台",
+            "aigcLabel": "1", "deleteFields": ["Label"], "quality": 60, "keepSmaller": false
+        }))
+        .unwrap();
+        let result = process(&bytes, &edit, Kind::Png, None).unwrap();
+        assert_eq!(
+            metadata::find_text_tag(&result.encoded, "dc:creator").as_deref(),
+            Some("我")
+        );
+        let text = String::from_utf8_lossy(&result.encoded);
+        assert!(
+            !text.contains("AIGC") && !text.contains("chunjun-") && !text.contains("冒名平台"),
+            "个人声明不得夹带 AIGC 字段"
+        );
+    }
+
+    #[test]
+    fn personal_declaration_reencode_still_migrates_other_metadata() {
+        // 回归：写入个人声明并重编码时，源文件的 EXIF、色彩块照常迁移；
+        // 复检以写入后的 XMP 为准，而不是因为新包不在迁移期望里而报"迁移复检失败"。
+        let cases = [
+            (
+                crate::migration::fixtures::jpeg_with(
+                    Some(&crate::migration::fixtures::tiff_exif(1, 32, 24)),
+                    None,
+                    None,
+                ),
+                Kind::Jpeg,
+                "jpeg",
+            ),
+            (
+                crate::migration::fixtures::png_with(
+                    None,
+                    None,
+                    None,
+                    Some((b"gAMA", b"\x00\x00\x80\x9a")),
+                ),
+                Kind::Png,
+                "png",
+            ),
+        ];
+        for (bytes, kind, format) in cases {
+            let edit = Edit {
+                keep_smaller: false,
+                output_format: format.into(),
+                metadata_policy: "addGeneric".into(),
+                author: "我".into(),
+                ..Edit::default()
+            };
+            let result = process(&bytes, &edit, kind, None).unwrap();
+            let out = migration::extract(&result.encoded, kind);
+            assert_eq!(out.xmp.len(), 1, "{format}: 只有一份个人声明");
+            assert_eq!(
+                metadata::find_text_tag(&result.encoded, "dc:creator").as_deref(),
+                Some("我")
+            );
+            if kind == Kind::Jpeg {
+                assert_eq!(
+                    migration::exif_field_count(out.exif_tiff.as_deref().expect("EXIF 应迁入")),
+                    6
+                );
+            } else {
+                assert_eq!(out.png_chunks.len(), 1, "gAMA 色彩块应迁入");
+            }
+            assert!(
+                result.message.contains("已迁移并复检"),
+                "{format}: {}",
+                result.message
+            );
+        }
+    }
+
     #[test]
     fn full_migration_moves_exif_icc_and_xmp_through_the_pipeline() {
         let bytes = crate::migration::fixtures::jpeg_with(
             Some(&crate::migration::fixtures::tiff_exif(6, 32, 24)),
             Some(&crate::migration::fixtures::fake_icc()),
-            Some(&crate::migration::fixtures::known_xmp()),
+            Some(&crate::migration::fixtures::sample_xmp()),
         );
         let result = process(
             &bytes,
@@ -1833,7 +2490,10 @@ mod tests {
         let tiff = out.exif_tiff.expect("EXIF 应迁入 eXIf 块");
         assert_eq!(migration::exif_field_count(&tiff), 6);
         assert_eq!(out.icc_raw, Some(crate::migration::fixtures::fake_icc()));
-        assert_eq!(out.xmp, vec![crate::migration::fixtures::known_xmp()]);
+        assert_eq!(
+            out.xmp,
+            vec![stamped(&crate::migration::fixtures::sample_xmp())]
+        );
         assert!(result.message.contains("已迁移并复检"));
     }
 
@@ -1842,7 +2502,7 @@ mod tests {
         use crate::migration::fixtures;
         let bytes = fixtures::tiff_source(
             6,
-            Some(&fixtures::known_xmp()),
+            Some(&fixtures::sample_xmp()),
             Some(&fixtures::fake_icc()),
             8,
             false,
@@ -1867,14 +2527,14 @@ mod tests {
             .windows(fixtures::VENDOR_MARK.len())
             .any(|w| w == fixtures::VENDOR_MARK));
         assert_eq!(out.icc_raw, Some(fixtures::fake_icc()));
-        assert_eq!(out.xmp, vec![fixtures::known_xmp()]);
+        assert_eq!(out.xmp, vec![stamped(&fixtures::sample_xmp())]);
         assert!(result.message.contains("已迁移并复检"));
     }
 
     #[test]
     fn gif_source_carries_its_xmp_through_the_pipeline() {
         use crate::migration::fixtures;
-        let bytes = fixtures::gif_with(Some(&fixtures::known_xmp()), false);
+        let bytes = fixtures::gif_with(Some(&fixtures::sample_xmp()), false);
         let result = process(
             &bytes,
             &Edit {
@@ -1887,7 +2547,7 @@ mod tests {
         .unwrap();
         assert_eq!(result.kind, Kind::Png);
         let out = migration::extract(&result.encoded, Kind::Png);
-        assert_eq!(out.xmp, vec![fixtures::known_xmp()]);
+        assert_eq!(out.xmp, vec![stamped(&fixtures::sample_xmp())]);
         assert!(result.message.contains("XMP"));
     }
 
@@ -1910,7 +2570,7 @@ mod tests {
     /// 两页 TIFF：第 1 页 IFD0 带 Exif 子 IFD 与 XMP，第 2 页纯像素。
     fn two_page_tiff_with_exif() -> Vec<u8> {
         use crate::migration::fixtures;
-        let xmp = fixtures::known_xmp();
+        let xmp = fixtures::sample_xmp();
         let mut bytes = fixtures::tiff_source(1, Some(&xmp), None, 8, false);
         let (width, height) = (16u32, 12u32);
         let strip_len = (width * height) as usize;
@@ -1955,7 +2615,7 @@ mod tests {
     fn multi_page_tiff_foreign_page_metadata_needs_consent() {
         use crate::migration::fixtures;
         // 单页 TIFF 选第 2 页：页数越界直接报错。
-        let single = fixtures::tiff_source(1, Some(&fixtures::known_xmp()), None, 8, false);
+        let single = fixtures::tiff_source(1, Some(&fixtures::sample_xmp()), None, 8, false);
         let error = process(
             &single,
             &Edit {

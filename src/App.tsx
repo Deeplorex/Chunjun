@@ -37,7 +37,8 @@ import {
 
 type Surface = 'tool' | 'settings' | 'history';
 type MarkPane = 'meta' | 'visible';
-type MarkAction = 'read' | 'remove' | 'rewrite';
+/** 元数据页只有两件事：检测声明，或写入自己的作者与版权。 */
+type MarkAction = 'read' | 'sign';
 type Tone = 'info' | 'warn';
 
 interface ResultPreview {
@@ -83,6 +84,38 @@ const aigcFields: { key: keyof NonNullable<Evidence['aigc']>; name: string }[] =
     { key: 'reservedCode1', name: 'ReservedCode1' },
     { key: 'reservedCode2', name: 'ReservedCode2' },
   ];
+
+/** 七项字段全空，说明只认出了标识线索（例如压缩的文本块）、没读出内容。 */
+function hasDeclarationFields(aigc: NonNullable<Evidence['aigc']>): boolean {
+  return aigcFields.some((field) => aigc[field.key]);
+}
+
+/** IPTC 来源类型的中文叫法；没列出来的照原码显示，不猜。 */
+const sourceTypeLabel: Record<string, string> = {
+  trainedAlgorithmicMedia: 'AI 生成合成',
+  compositeWithTrainedAlgorithmicMedia: '含 AI 生成合成内容',
+  algorithmicMedia: '算法生成（非训练型）',
+  digitalCapture: '数码拍摄',
+};
+
+/** 内容凭证清单读出的自述。它只是清单的说法：签名未验证，也没有远程核验，
+ *  所以每条都带着“自述”，不能写成纯钧的鉴定结论。 */
+function credentialSummary(c2pa: Evidence['c2pa'] | undefined) {
+  if (!c2pa?.parsed) return null;
+  const types = c2pa.sourceTypes.map((type) => sourceTypeLabel[type] ?? type);
+  const tools = c2pa.agents.join('、') || '未提供';
+  return {
+    ai: c2pa.declaresAi,
+    sourceTypes: types.join('、') || '未提供',
+    tools,
+    generator: c2pa.generator || '未提供',
+    // 签名字段的取值是“存在，未验证”或“未发现”。
+    signature: c2pa.signature,
+    detail: `清单已解析 · 签名${c2pa.signature} · 未远程核验 · 来源类型 ${
+      types.join('、') || '未提供'
+    } · 工具 ${tools}`,
+  };
+}
 
 const anchors: [string, string][] = [
   ['nw', '左上'],
@@ -148,19 +181,6 @@ function ratioOf(width: number, height: number) {
   return `${width} : ${height}`;
 }
 
-/// 内置平台清单只做快捷填入：名称是用户声明，编号仍由纯钧生成。
-const AIGC_PRODUCERS = [
-  '即梦/豆包',
-  '通义万相/千问',
-  '混元',
-  '文心',
-  '可灵/可图',
-  'ChatGPT',
-  'Gemini',
-  'Adobe Firefly',
-  'Midjourney',
-];
-
 function savedPercent(source: number, output: number) {
   if (!source || !output || output >= source) return '—';
   return `${(((source - output) / source) * 100).toFixed(1)}%`;
@@ -219,7 +239,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     'compare',
   );
   const [markPane, setMarkPane] = useState<MarkPane>('meta');
-  const [markAction, setMarkAction] = useState<MarkAction>('read');
   const [openAfterExport, setOpenAfterExport] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
@@ -250,6 +269,10 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
   }
   const currentEdit =
     perFile && selected ? (drafts[selected.id] ?? edit) : edit;
+  // 元数据页的两态就是逐图的声明策略：面板显示“作者与版权”当且仅当这张图会写入个人声明，
+  // 不另存一份界面状态，避免换图后面板与实际导出参数对不上。
+  const markAction: MarkAction =
+    currentEdit.metadataPolicy === 'addGeneric' ? 'sign' : 'read';
   const readyFiles = useMemo(
     () => files.filter((file) => file.status === 'ready' && file.id),
     [files],
@@ -616,7 +639,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
       workspace,
       edit,
       drafts,
-      markAction,
     });
     void client
       .saveDraft(ids, document)
@@ -661,12 +683,19 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
             workspace?: WorkspaceName;
             edit?: EditDraft;
             drafts?: Record<string, EditDraft>;
-            markAction?: MarkAction;
           };
           if (parsed.version === 1) {
-            if (parsed.edit) setEdit(parsed.edit);
-            if (parsed.drafts) setDrafts(parsed.drafts);
-            if (parsed.markAction) setMarkAction(parsed.markAction);
+            if (parsed.edit) setEdit(restoreEdit(parsed.edit));
+            if (parsed.drafts) {
+              setDrafts(
+                Object.fromEntries(
+                  Object.entries(parsed.drafts).map(([id, draft]) => [
+                    id,
+                    restoreEdit(draft),
+                  ]),
+                ),
+              );
+            }
             if (parsed.workspace) setWorkspace(parsed.workspace);
           }
         } catch {
@@ -732,14 +761,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     const chosen = list.filter((file) => file.status === 'ready' && file.id);
     if (chosen.length === 0) {
       setNotice({ text: '先导入可处理的图片。', tone: 'warn' });
-      return;
-    }
-    if (
-      markAction === 'remove' &&
-      marking &&
-      currentEdit.deleteFields.length === 0
-    ) {
-      setNotice({ text: '先选择要删除的声明字段。', tone: 'warn' });
       return;
     }
     // 重试走快照：沿用失败任务当时的参数，不吃当前工作区的新改动；
@@ -814,49 +835,75 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
             );
           if (!(multiple && draft.keepAnimation)) {
             // JPEG/PNG 目标已支持容器迁移；其余目标承载不了的字段须逐项确认丢弃。
-            const carriable: string[] = [];
-            if (source.exifFields > 0) carriable.push('EXIF 拍摄信息');
-            if (source.icc === '存在') carriable.push('ICC 色彩配置');
-            if (source.hasXmp || source.aigc || source.copyright)
-              carriable.push('XMP 声明');
             const canCarry = format === 'jpeg' || format === 'png';
-            const uncarrivable: string[] = [];
-            if (source.hasTextChunks) uncarrivable.push('PNG 文本字段');
-            if (source.hasColorChunks) uncarrivable.push('PNG 色彩块');
-            if (canCarry && format === 'jpeg' && uncarrivable.length)
-              warnings.push(
-                `${file.name}：${uncarrivable.join('、')}无法写入 JPEG 副本，确认后将丢弃；改用 PNG 目标可完整保留。`,
+            // 纯钧不删除、不改写生成合成内容标识：副本留不住 AIGC 声明的目标直接阻断，
+            // 不提供“确认后丢弃”的出口。Rust 侧还有最后一道同样的门禁。
+            const losesDeclaration =
+              source.aigc !== null &&
+              (!canCarry || (format === 'jpeg' && source.aigcInTextChunk));
+            if (losesDeclaration) {
+              blockers.push(
+                `${file.name}：原件含 AIGC 声明，${format.toUpperCase()} 副本无法保留生成合成内容标识；纯钧不删除该标识，请改用 ${format === 'jpeg' ? 'PNG' : 'PNG 或 JPEG'} 目标。`,
               );
-            else if (!canCarry && (carriable.length || uncarrivable.length))
-              warnings.push(
-                `${file.name}：${[...carriable, ...uncarrivable].join('、')}无法写入 ${format.toUpperCase()} 副本，确认后将丢弃；改用 JPEG/PNG 可完整迁移。`,
-              );
-            if (
-              (canCarry && format === 'jpeg' && uncarrivable.length) ||
-              (!canCarry && (carriable.length || uncarrivable.length))
-            )
-              payload[index].edit = {
-                ...payload[index].edit,
-                allowMetadataLoss: true,
-              };
+            } else {
+              const carriable: string[] = [];
+              if (source.exifFields > 0) carriable.push('EXIF 拍摄信息');
+              if (source.icc === '存在') carriable.push('ICC 色彩配置');
+              if (source.hasXmp || source.aigc || source.copyright)
+                carriable.push('XMP 声明');
+              const uncarrivable: string[] = [];
+              if (source.hasTextChunks) uncarrivable.push('PNG 文本字段');
+              if (source.hasColorChunks) uncarrivable.push('PNG 色彩块');
+              if (canCarry && format === 'jpeg' && uncarrivable.length)
+                warnings.push(
+                  `${file.name}：${uncarrivable.join('、')}无法写入 JPEG 副本，确认后将丢弃；改用 PNG 目标可完整保留。`,
+                );
+              else if (!canCarry && (carriable.length || uncarrivable.length))
+                warnings.push(
+                  `${file.name}：${[...carriable, ...uncarrivable].join('、')}无法写入 ${format.toUpperCase()} 副本，确认后将丢弃；改用 JPEG/PNG 可完整迁移。`,
+                );
+              if (
+                (canCarry && format === 'jpeg' && uncarrivable.length) ||
+                (!canCarry && (carriable.length || uncarrivable.length))
+              )
+                payload[index].edit = {
+                  ...payload[index].edit,
+                  allowMetadataLoss: true,
+                };
+            }
             if (!canCarry && source.orientation !== 1)
               warnings.push(
                 `${file.name}：方向 ${source.orientation} 将烘焙为正向像素，不随副本携带。`,
               );
-            if (source.c2pa.present)
+            // C2PA 内容凭证不随重编码保留。用户确认这不算恶意移除：不阻断，也不另行提示。
+            if (draft.metadataPolicy === 'addGeneric' && source.hasXmp)
               warnings.push(
-                `${file.name}：原件含未验证的 C2PA 字节线索，重编码后内容凭证不随副本保留。`,
-              );
-            if (draft.metadataPolicy !== 'keep' && source.hasXmp)
-              warnings.push(
-                `${file.name}：原件含 XMP，若其中有未支持的未知字段，导出将被拒绝以防声明丢失。`,
+                `${file.name}：原件含 XMP，若其中有未支持的字段或 AIGC 声明，导出将被拒绝，避免改动它们。`,
               );
           }
         }
-        if (draft.metadataPolicy !== 'keep')
-          warnings.push(
-            `${file.name}：${draft.metadataPolicy === 'deleteFields' ? `将删除声明字段 ${draft.deleteFields.join('、')}。` : draft.metadataPolicy === 'replaceAigc' ? '将替换现有 AIGC 声明，写入纯钧生成的本地编号。' : '将补充文件内声明；用户填写的来源名称未经核验。'}`,
-          );
+        if (draft.metadataPolicy === 'addGeneric') {
+          // 切到“作者与版权”即启用写入。三项全空时后端必然拒绝，先在导出前说明，不跑成失败任务。
+          const blank = [
+            draft.author,
+            draft.copyright,
+            draft.description,
+          ].every((text) => text.trim() === '');
+          if (blank)
+            blockers.push(
+              `${file.name}：已选择写入作者与版权声明，但作者、版权、说明都为空。请填写至少一项，或切回“检测”。`,
+            );
+          // 写入会改变文件字节。内容凭证的哈希绑定覆盖清单块以外的全部字节，
+          // 清单虽原样留下，验证时会与文件内容对不上；不能只说“原样保留”。
+          else if (source.c2pa.present)
+            warnings.push(
+              `${file.name}：将写入作者、版权与说明。${source.c2pa.parsed ? '原件的内容凭证清单' : '原件未能解析的 C2PA 清单'}会原样留在副本里，但写入改变了文件字节，凭证会因与文件内容对不上而失效。`,
+            );
+          else
+            warnings.push(
+              `${file.name}：将写入作者、版权与说明；文件里已有的 AIGC 声明原样保留。`,
+            );
+        }
       });
       setCheckingExport(false);
       if (warnings.length || blockers.length)
@@ -1005,31 +1052,14 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     }
   }
 
+  /** 切换元数据页的两态：写入个人声明（addGeneric）或只检测（keep）。
+   *  策略是逐图字段，改的是当前这张图的草稿。 */
   function switchMarkAction(action: MarkAction) {
-    setMarkAction(action);
     setNotice({ text: '', tone: 'info' });
-    if (action === 'remove') {
-      const fields = selectedEvidence?.aigc
-        ? aigcFields
-            .filter((field) => String(selectedEvidence.aigc?.[field.key] ?? ''))
-            .map((field) => field.name)
-        : [];
-      applyEdit({
-        ...currentEdit,
-        metadataPolicy: 'deleteFields',
-        deleteFields: fields,
-      });
-      if (fields.length === 0) {
-        setNotice({
-          text: '这份文件没有读到可删除的 AIGC 声明。',
-          tone: 'warn',
-        });
-      }
-    }
-    if (action === 'rewrite')
-      applyEdit({ ...currentEdit, metadataPolicy: 'addAigc' });
-    if (action === 'read')
-      applyEdit({ ...currentEdit, metadataPolicy: 'keep', deleteFields: [] });
+    applyEdit({
+      ...currentEdit,
+      metadataPolicy: action === 'sign' ? 'addGeneric' : 'keep',
+    });
   }
 
   function applyCropToAll() {
@@ -1112,17 +1142,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     });
   }
 
-  function toggleDeleteField(name: string) {
-    const fields = currentEdit.deleteFields.includes(name)
-      ? currentEdit.deleteFields.filter((field) => field !== name)
-      : [...currentEdit.deleteFields, name];
-    applyEdit({
-      ...currentEdit,
-      metadataPolicy: 'deleteFields',
-      deleteFields: fields,
-    });
-  }
-
   const actionSummary = summaryFor({
     workspace,
     markPane,
@@ -1135,6 +1154,9 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     result: currentResult,
     saved,
     aigc,
+    credentialAi: Boolean(
+      selectedEvidence?.c2pa.parsed && selectedEvidence.c2pa.declaresAi,
+    ),
     outputLabel,
   });
 
@@ -1143,20 +1165,12 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
       ? '应用并继续'
       : marking && markPane === 'visible'
         ? '导出当前图片'
-        : marking && markAction === 'remove'
-          ? '导出删除后的副本'
-          : marking
-            ? `保存 ${readyCount} 张副本`
-            : `导出 ${targets.length} 张图片`;
+        : marking && markAction === 'sign'
+          ? `保存 ${readyCount} 张副本`
+          : `导出 ${targets.length} 张图片`;
 
   const exportDisabled =
-    !client.available ||
-    targets.length === 0 ||
-    running ||
-    checkingExport ||
-    (marking &&
-      markAction === 'remove' &&
-      currentEdit.deleteFields.length === 0);
+    !client.available || targets.length === 0 || running || checkingExport;
 
   const liveText = notice.text;
 
@@ -1180,6 +1194,15 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                   onClick={() => {
                     setSurface('tool');
                     setWorkspace(item.name);
+                    // 从格式转换切走时归位输出格式：其它工作区导出默认保持
+                    // 原格式，不继承转换目标，避免"只想压缩却被转码"。
+                    if (item.name !== 'convert') {
+                      setEdit((current) =>
+                        current.outputFormat === 'keep'
+                          ? current
+                          : { ...current, outputFormat: 'keep' },
+                      );
+                    }
                     setResult(null);
                     setNotice({ text: '', tone: 'info' });
                   }}
@@ -1330,6 +1353,12 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                 onAdd={() => {
                   setSurface('tool');
                   setWorkspace('compress');
+                  // 同导航切走：回到压缩工作区不继承转换目标格式。
+                  setEdit((current) =>
+                    current.outputFormat === 'keep'
+                      ? current
+                      : { ...current, outputFormat: 'keep' },
+                  );
                   void addImages();
                 }}
                 onBack={() => setSurface('tool')}
@@ -1388,7 +1417,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                 <Stage
                   workspace={workspace}
                   markPane={markPane}
-                  markAction={markAction}
                   file={selected}
                   source={sourceUrl}
                   result={currentResult}
@@ -1425,7 +1453,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                   previewing={previewing}
                   onMarkPane={setMarkPane}
                   onMarkAction={switchMarkAction}
-                  onDeleteField={toggleDeleteField}
                   onApplyAll={applyCropToAll}
                   onReset={resetCrop}
                   onRemove={removeSelected}
@@ -1517,7 +1544,7 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
   );
 }
 
-/** 跨工作区组合：裁剪/水印/声明是逐图字段，随这张图的草稿走；
+/** 跨工作区组合：裁剪/水印/个人声明是逐图字段，随这张图的草稿走；
  * 压缩/转换等其余参数全局共享，导出与预览都按这份组合执行。 */
 function mergePerFile(base: EditDraft, per: EditDraft): EditDraft {
   return {
@@ -1553,15 +1580,26 @@ function mergePerFile(base: EditDraft, per: EditDraft): EditDraft {
     author: per.author,
     copyright: per.copyright,
     description: per.description,
-    aigcLabel: per.aigcLabel,
-    producer: per.producer,
-    deleteFields: per.deleteFields,
   };
 }
 
+/** 旧版草稿可能带着已移除的声明编辑字段。恢复时丢掉它们，旧的声明策略一律归为保留，
+ *  避免被删掉的功能从草稿里回来；其余参数照常还原。 */
+function restoreEdit(draft: EditDraft): EditDraft {
+  const rest = { ...draft } as EditDraft & Record<string, unknown>;
+  delete rest.producer;
+  delete rest.aigcLabel;
+  delete rest.deleteFields;
+  return {
+    ...rest,
+    metadataPolicy:
+      rest.metadataPolicy === 'addGeneric' ? 'addGeneric' : 'keep',
+  };
+}
+
+/** 导出的是整个文件列表；没有逐图草稿的图按
+ * 当前全局参数处理，有草稿的图把裁剪/水印/个人声明组合进去。 */
 function exportTargets(ready: FileRecord[]) {
-  // 共享工作区：任何工具里导出的都是整个文件列表；没有逐图草稿的图按
-  // 当前全局参数处理，有草稿的图把裁剪/水印/声明组合进去。
   return ready;
 }
 
@@ -1598,6 +1636,7 @@ function summaryFor({
   result,
   saved,
   aigc,
+  credentialAi,
   outputLabel,
 }: {
   workspace: WorkspaceName;
@@ -1611,6 +1650,8 @@ function summaryFor({
   result: ResultPreview | null;
   saved: string;
   aigc: Evidence['aigc'] | null;
+  /** 当前图片的内容凭证自述为 AI 生成（未验证）。 */
+  credentialAi: boolean;
   outputLabel: string;
 }) {
   let summary = `${readyFiles.length} 张可处理`;
@@ -1636,15 +1677,12 @@ function summaryFor({
       ? `用途水印已设置 · 仅作用于导出副本`
       : '尚未设置用途水印';
   } else if (workspace === 'mark') {
-    if (
-      markAction === 'remove' &&
-      currentEdit.metadataPolicy === 'deleteFields'
-    ) {
-      summary = `已选 ${currentEdit.deleteFields.length} 条声明 · 其他元数据保留`;
-    } else if (markAction === 'rewrite') {
-      summary = `将写入纯钧本地声明 · 共 ${readyFiles.length} 张副本`;
+    if (markAction === 'sign') {
+      summary = `将写入作者与版权声明 · 共 ${readyFiles.length} 张副本`;
     } else if (aigc) {
       summary = `当前图片已发现声明 · 共 ${files.length} 张`;
+    } else if (credentialAi) {
+      summary = `当前图片的内容凭证自述为 AI 生成 · 共 ${files.length} 张`;
     } else if (selected) {
       summary = `当前图片未发现声明 · 共 ${readyFiles.length} 张`;
     } else {
@@ -1808,7 +1846,6 @@ function FileRail({
 function Stage({
   workspace,
   markPane,
-  markAction,
   file,
   source,
   result,
@@ -1827,7 +1864,6 @@ function Stage({
 }: {
   workspace: WorkspaceName;
   markPane: MarkPane;
-  markAction: MarkAction;
   file: FileRecord | null;
   source: string;
   result: ResultPreview | null;
@@ -1863,11 +1899,7 @@ function Stage({
   if (workspace === 'mark' && markPane === 'meta') {
     return (
       <ScrollArea as="section" label="图片预览" className="stage">
-        {markAction === 'remove' ? (
-          <BeforeAfterStage file={file} edit={edit} evidence={evidence} />
-        ) : (
-          <EvidenceStage file={file} evidence={evidence} thumb={source} />
-        )}
+        <EvidenceStage file={file} evidence={evidence} thumb={source} />
       </ScrollArea>
     );
   }
@@ -2231,12 +2263,17 @@ function EvidenceStage({
     field.name,
     String(evidence?.aigc?.[field.key] ?? ''),
   ]);
+  const credential = credentialSummary(evidence?.c2pa);
   return (
     <div className="evidence-stage">
       <div className="stage-caption">
         <strong>{file.name}</strong>
         <span className="pill soft">
-          {evidence?.aigc ? '元数据声明' : '未发现声明'}
+          {evidence?.aigc
+            ? '元数据声明'
+            : credential?.ai
+              ? '内容凭证'
+              : '未发现声明'}
         </span>
       </div>
       <div className="evidence-summary">
@@ -2245,10 +2282,21 @@ function EvidenceStage({
         </div>
         <div>
           <strong>
-            {evidence?.aigc ? '已解析 AIGC 声明' : '这份图没有读到 AIGC 声明'}
+            {evidence?.aigc
+              ? hasDeclarationFields(evidence.aigc)
+                ? '已解析 AIGC 声明'
+                : '存在 AIGC 标识，但内容未能解析'
+              : credential?.ai
+                ? '内容凭证自述为 AI 生成（签名未验证）'
+                : '这份图没有读到 AIGC 声明'}
           </strong>
-          {evidence?.aigc && (
+          {evidence?.aigc && hasDeclarationFields(evidence.aigc) && (
             <p>生成属性：{labelText[evidence.aigc.label] ?? '已提供标签'}</p>
+          )}
+          {!evidence?.aigc && credential?.ai && (
+            <p>
+              来源类型：{credential.sourceTypes} · 工具：{credential.tools}
+            </p>
           )}
         </div>
       </div>
@@ -2262,9 +2310,11 @@ function EvidenceStage({
         <p>
           <span>内容凭证</span>
           <span>
-            C2PA 字节线索
-            {evidence?.c2pa.present ? '存在（容器未验证）' : '未发现'} · 签名
-            {evidence?.c2pa.signature ?? '未发现'} · 远程核验未验证
+            {evidence?.c2pa.parsed
+              ? credential?.detail
+              : evidence?.c2pa.present
+                ? 'C2PA 字节线索存在，清单未能解析 · 签名未验证 · 未远程核验'
+                : 'C2PA 未发现'}
           </span>
         </p>
         <p>
@@ -2277,62 +2327,6 @@ function EvidenceStage({
           </span>
         </p>
       </div>
-    </div>
-  );
-}
-
-function BeforeAfterStage({
-  file,
-  edit,
-  evidence,
-}: {
-  file: FileRecord;
-  edit: EditDraft;
-  evidence: Evidence | null;
-}) {
-  const count = edit.deleteFields.length;
-  return (
-    <div className="evidence-stage">
-      <div className="stage-caption">
-        <strong>{file.name}</strong>
-        <span className="pill soft">元数据声明</span>
-      </div>
-      <div className="evidence-block">
-        <h3>删除前后对照</h3>
-        <p className="hint">选中的 AIGC 声明将从导出副本中移除。</p>
-        <div className="field-table">
-          <p>
-            <span>当前文件 → 导出副本</span>
-            <span>AIGC / XMP</span>
-          </p>
-          <p>
-            <span>AIGC 声明</span>
-            <span>
-              {evidence?.aigc ? `${count} 条字段 · 已移除` : '未发现 · 无改动'}
-            </span>
-          </p>
-          <p>
-            <span>作者 / 版权</span>
-            <span>保留</span>
-          </p>
-          <p>
-            <span>拍摄信息 / EXIF</span>
-            <span>保留</span>
-          </p>
-          <p>
-            <span>色彩配置 / ICC</span>
-            <span>保留</span>
-          </p>
-          <p>
-            <span>画面像素</span>
-            <span>不变</span>
-          </p>
-        </div>
-      </div>
-      <Note tone="warn">
-        删除范围：AIGC
-        声明及其已识别的重复记录。不会同时清除所有元数据。导出后会重新读取检查。本次为操作预览，源文件尚未修改。
-      </Note>
     </div>
   );
 }
@@ -2383,7 +2377,6 @@ function Inspector({
   previewing,
   onMarkPane,
   onMarkAction,
-  onDeleteField,
   onApplyAll,
   onReset,
   onRemove,
@@ -2403,7 +2396,6 @@ function Inspector({
   previewing: boolean;
   onMarkPane: (pane: MarkPane) => void;
   onMarkAction: (action: MarkAction) => void;
-  onDeleteField: (name: string) => void;
   onApplyAll: () => void;
   onReset: () => void;
   onRemove: () => void;
@@ -2451,7 +2443,6 @@ function Inspector({
           aigc={aigc}
           onAction={onMarkAction}
           onChange={onEdit}
-          onDeleteField={onDeleteField}
           onVisible={() => onMarkPane('visible')}
           onPreview={onPreview}
           previewing={previewing}
@@ -2985,7 +2976,6 @@ function MarkPanel({
   aigc,
   onAction,
   onChange,
-  onDeleteField,
   onVisible,
   onPreview,
   previewing,
@@ -2999,7 +2989,6 @@ function MarkPanel({
   aigc: Evidence['aigc'] | null;
   onAction: (action: MarkAction) => void;
   onChange: (edit: EditDraft) => void;
-  onDeleteField: (name: string) => void;
   onVisible: () => void;
   onPreview: () => void;
   previewing: boolean;
@@ -3225,41 +3214,107 @@ function MarkPanel({
     );
   }
 
-  const fields = aigc
-    ? aigcFields.filter((field) => String(aigc[field.key] ?? ''))
-    : [];
+  // 切回“检测”即不写入，但已填的文字留在草稿里；这里明说，免得以为填过就会写。
+  const filled = [edit.author, edit.copyright, edit.description].some(
+    (text) => text.trim() !== '',
+  );
+  // C2PA 清单的自述（未验证）。没有国标 AIGC 字段时，AI 声明可能只写在这里。
+  const credential = credentialSummary(evidence?.c2pa);
   return (
     <div className="inspector-panel">
-      <h3>
-        {action === 'remove'
-          ? '删除元数据声明'
-          : action === 'rewrite'
-            ? '补充 / 改写'
-            : '声明检测'}
-      </h3>
+      <h3>{action === 'sign' ? '作者与版权声明' : '声明检测'}</h3>
       <div className="divider" />
       <Segmented
         value={action}
         options={[
           { value: 'read', label: '检测' },
-          { value: 'remove', label: '删除' },
-          { value: 'rewrite', label: '补充 / 改写' },
+          { value: 'sign', label: '作者与版权' },
         ]}
         onChange={(value) => onAction(value as MarkAction)}
       />
+      {action === 'sign' && (
+        <>
+          <p className="hint">
+            只写入你自己的作者、版权与说明，不添加、不修改任何 AIGC
+            声明。至少填写一项；切回“检测”则本次不写入。
+          </p>
+          <Field label="作者">
+            <input
+              value={edit.author}
+              onChange={(event) =>
+                onChange({ ...edit, author: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="版权">
+            <input
+              value={edit.copyright}
+              onChange={(event) =>
+                onChange({ ...edit, copyright: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="说明">
+            <input
+              value={edit.description}
+              onChange={(event) =>
+                onChange({ ...edit, description: event.target.value })
+              }
+            />
+          </Field>
+          <div className="divider" />
+          <button
+            className="secondary wide"
+            type="button"
+            onClick={() => onAction('read')}
+          >
+            返回检测
+          </button>
+          <button
+            className="secondary wide"
+            type="button"
+            disabled={previewing}
+            onClick={onPreview}
+          >
+            {previewing ? '正在生成预览…' : '更新预览'}
+          </button>
+        </>
+      )}
       {action === 'read' && (
         <>
           <EvidenceCard
-            title="元数据声明"
-            tone={aigc ? 'found' : 'plain'}
+            title={aigc || !credential?.ai ? '元数据声明' : '内容凭证（C2PA）'}
+            tone={aigc || credential?.ai ? 'found' : 'plain'}
             lines={
               aigc
-                ? [
-                    `AIGC / Label = ${aigc.label}`,
-                    `声明：${labelText[aigc.label] ?? '已提供标签'}`,
-                    `ContentProducer：${aigc.contentProducer || '未提供'}`,
-                  ]
-                : [file ? '未发现 AIGC 声明' : '待添加图片']
+                ? hasDeclarationFields(aigc)
+                  ? [
+                      `AIGC / Label = ${aigc.label}`,
+                      `声明：${labelText[aigc.label] ?? '已提供标签'}`,
+                      `ContentProducer：${aigc.contentProducer || '未提供'}`,
+                      ...(credential?.ai
+                        ? [
+                            `内容凭证自述：${credential.sourceTypes}（签名${credential.signature}）`,
+                          ]
+                        : []),
+                    ]
+                  : ['标识存在，但内容未能解析', '纯钧原样保留，不改写、不删除']
+                : credential?.ai
+                  ? [
+                      `内容凭证自述：${credential.sourceTypes}`,
+                      `生成工具：${credential.tools}`,
+                      `生成方：${credential.generator}`,
+                      `签名${credential.signature} · 未远程核验`,
+                      '没有国标 AIGC 声明字段',
+                    ]
+                  : credential
+                    ? [
+                        '未发现 AIGC 声明',
+                        '内容凭证已解析，未自述为 AI 生成',
+                        `来源类型：${credential.sourceTypes}`,
+                        `签名${credential.signature} · 未远程核验`,
+                      ]
+                    : [file ? '未发现 AIGC 声明' : '待添加图片']
             }
           />
           <EvidenceCard title="明水印" tone="warn" lines={['自动识别未安装']} />
@@ -3270,178 +3325,21 @@ function MarkPanel({
               lines={evidence.auxiliary}
             />
           ) : null}
+          {filled && (
+            <p className="hint">
+              已填写的作者与版权不会写入；切到“作者与版权”后导出才会写入。
+            </p>
+          )}
           <div className="divider" />
           <button
             className="secondary wide"
             type="button"
-            onClick={() => onAction('remove')}
-            disabled={!aigc}
+            onClick={() => onAction('sign')}
           >
-            删除元数据声明
-          </button>
-          <button
-            className="secondary wide"
-            type="button"
-            onClick={() => onAction('rewrite')}
-          >
-            补充 / 改写声明
+            添加作者与版权
           </button>
           <button className="text-button" type="button" onClick={onVisible}>
             查看明水印
-          </button>
-        </>
-      )}
-      {action === 'remove' && (
-        <>
-          <p className="group-label">已发现的声明字段</p>
-          {fields.length > 0 ? (
-            <div className="check-list">
-              {fields.map((field) => (
-                <Check
-                  key={field.name}
-                  label={`${field.name} · ${String(aigc?.[field.key] ?? '')}`}
-                  checked={edit.deleteFields.includes(field.name)}
-                  onChange={() => onDeleteField(field.name)}
-                />
-              ))}
-            </div>
-          ) : (
-            <p className="hint">
-              这份文件没有读到可删除的 AIGC 声明。未发现项不会被说成“已清除”。
-            </p>
-          )}
-          <Note tone="warn">
-            元数据声明与明水印分别处理。本次不会删除画面中的文字，也不会同时清除所有元数据。
-          </Note>
-          <button
-            className="secondary wide"
-            type="button"
-            onClick={() => onAction('read')}
-          >
-            返回编辑声明
-          </button>
-          <button
-            className="secondary wide"
-            type="button"
-            disabled={!fields.length || previewing}
-            onClick={onPreview}
-          >
-            {previewing ? '正在生成预览…' : '更新预览'}
-          </button>
-        </>
-      )}
-      {action === 'rewrite' && (
-        <>
-          <Field label="声明方式">
-            <select
-              value={edit.metadataPolicy}
-              onChange={(event) =>
-                onChange({
-                  ...edit,
-                  metadataPolicy: event.target
-                    .value as EditDraft['metadataPolicy'],
-                })
-              }
-            >
-              <option value="addAigc">补充 AIGC 声明（只补缺失项）</option>
-              <option value="replaceAigc">替换已有 AIGC 声明</option>
-              <option value="addGeneric">追加通用用户声明</option>
-            </select>
-          </Field>
-          {edit.metadataPolicy === 'addGeneric' ? (
-            <>
-              <Field label="作者">
-                <input
-                  value={edit.author}
-                  onChange={(event) =>
-                    onChange({ ...edit, author: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="版权">
-                <input
-                  value={edit.copyright}
-                  onChange={(event) =>
-                    onChange({ ...edit, copyright: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="说明">
-                <input
-                  value={edit.description}
-                  onChange={(event) =>
-                    onChange({ ...edit, description: event.target.value })
-                  }
-                />
-              </Field>
-              <p className="hint">通用声明至少需要作者、版权或说明中的一项。</p>
-            </>
-          ) : (
-            <>
-              <Field label="来源平台">
-                <select
-                  value={
-                    edit.producer.trim() === ''
-                      ? ''
-                      : AIGC_PRODUCERS.includes(edit.producer.trim())
-                        ? edit.producer.trim()
-                        : '__custom__'
-                  }
-                  onChange={(event) =>
-                    onChange({
-                      ...edit,
-                      producer:
-                        event.target.value === '__custom__'
-                          ? ''
-                          : event.target.value,
-                    })
-                  }
-                >
-                  <option value="">纯钧（本地声明）</option>
-                  {AIGC_PRODUCERS.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                  <option value="__custom__">自定义…</option>
-                </select>
-              </Field>
-              <Field label="声明主体">
-                <input
-                  value={edit.producer}
-                  placeholder="纯钧"
-                  onChange={(event) =>
-                    onChange({ ...edit, producer: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="生成属性">
-                <select
-                  value={edit.aigcLabel}
-                  onChange={(event) =>
-                    onChange({
-                      ...edit,
-                      aigcLabel: event.target.value as EditDraft['aigcLabel'],
-                    })
-                  }
-                >
-                  <option value="1">1 · 属于 AI 生成合成</option>
-                  <option value="2">2 · 可能为 AI 生成合成</option>
-                  <option value="3">3 · 疑似为 AI 生成合成</option>
-                </select>
-              </Field>
-            </>
-          )}
-          <div className="divider" />
-          <button
-            className="secondary wide"
-            type="button"
-            onClick={() => onAction('read')}
-          >
-            返回编辑声明
-          </button>
-          <button className="secondary wide" type="button" onClick={onPreview}>
-            更新预览
           </button>
         </>
       )}

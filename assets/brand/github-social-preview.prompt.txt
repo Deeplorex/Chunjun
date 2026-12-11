@@ -1,0 +1,28 @@
+Chunjun GitHub social preview
+Date: 2026-11-07
+Mode: built-in image_gen
+Reference: assets/brand/raster/wordmark@3x.png (existing official identity)
+Deliverable: assets/brand/raster/github-social-preview.jpg
+Export: 1280 x 640 pixels, opaque RGB, JPEG quality 95, 196607 bytes.
+Generation: 1774 x 887 pixels, proportionally downsampled for delivery; no crop.
+Artwork: promotional image layers, not a screenshot of the application.
+GitHub requirements: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/customizing-your-repositorys-social-media-preview
+Use: repository Settings > General > Social preview > Edit > Upload an image.
+
+Final generation prompt (verbatim):
+
+Use case: ads-marketing
+Asset type: A finished GitHub repository social preview cover for Chunjun, a Windows-first local desktop image processing application. One landscape image, exact 2:1 composition, 1280 × 640 pixels (or a proportional 2:1 higher resolution). It must be a complete polished design ready for upload, not a presentation mockup.
+Reference image 1: existing official horizontal Chunjun brand lockup. Use it as the strict identity reference: the exact Chinese name 纯钧, English CHUNJUN, and the green mark of two opposite rectangular framing corners with a small central square pixel. Preserve the existing mark's geometry, proportions and flat color. Do not invent or redesign the logo.
+Creative direction: refined Chinese editorial design meets a precise desktop photo utility. Restrained, striking, exceptionally well typeset, plenty of intentional whitespace. Warm white background #F7F7F3, forest jade #276650, charcoal #252E29, muted sage and very light hairline rules. Flat paper background, no grunge.
+Composition: asymmetrical split. Left 46% is beautifully composed typography with generous 64px outer safe margins. Small official mark above or beside large Chinese brand name, a small widely tracked CHUNJUN, then a strong two-line Chinese headline, with a small line of four features below. At bottom left a quiet small uppercase descriptor. Keep left text completely unobstructed.
+Right 54%: a visually gorgeous large editorial montage of three partially overlapping rectangular photo prints / image layers, slightly offset in perspective, filling the right half and extending close to its edge. The main print shows a real-looking tranquil alpine lake, misty mountains, rich natural jade green reflections, soft clear sky. Two related image fragments show a zoomed crop and a subtle smaller format copy. Use thin warm-white photo borders, understated realistic shallow shadows, a precise jade crop selection frame with tiny square handles on the main landscape and a few delicate alignment ticks. One small unobtrusive PNG or WEBP label may be used. The montage should instantly communicate image editing, framing and precision, be tactile yet clean and flat overall, feel art directed rather than a generic 3D render. No application window or invented screenshot. Avoid excessive cards or stickers. Balance the imagery against the large typography.
+Text verbatim (no other marketing claims):
+Brand Chinese: "纯钧"
+Brand Roman: "CHUNJUN"
+Headline in two lines: "图片处理，" / "留在本机。"
+Feature line: "压缩 · 转换 · 裁剪 · 水印"
+Small bottom descriptor: "WINDOWS 11 / LOCAL IMAGE TOOLKIT"
+Typography: crisp professional Chinese sans-serif, distinctive weight hierarchy, very large brand and headline legible in social preview thumbnails, perfectly accurate simplified Chinese characters. Match the reference brand rather than generic futuristic lettering.
+Constraints: warm white canvas; all important content within the safe margins; no swords, blades, martial fantasy, generic AI gradients, purple, chrome, neon, glass UI, GitHub mascot, stars, statistics, badges about AI, OCR, cloud, or fabricated compression percentages. No extra invented text. Use a solid opaque background.
+
