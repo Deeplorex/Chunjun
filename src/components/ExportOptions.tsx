@@ -147,9 +147,7 @@ export function ExportOptions({
       )}
       {!edit.metadataOnly &&
         (edit.outputFormat === 'webp' || edit.outputFormat === 'avif') && (
-          <p className="hint">
-            WebP / AVIF 副本不承载 EXIF / ICC / XMP，导出前会请求确认。
-          </p>
+          <p className="hint">WebP / AVIF 不保留 EXIF / ICC / XMP。</p>
         )}
     </ScrollArea>
   );
@@ -221,7 +219,6 @@ export function ExportConfirmation({
               <li key={text}>{text}</li>
             ))}
           </ul>
-          <p className="hint">源文件保持只读，只导出处理后的副本。</p>
         </div>
         <footer>
           <button

@@ -303,6 +303,16 @@ select:focus-visible,
   color: var(--cj-muted);
   font: 400 12px/18px var(--cj-font);
 }
+.rail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.rail-actions .text-button {
+  font: 400 12px/18px var(--cj-font);
+  white-space: nowrap;
+}
 .icon-button {
   display: grid;
   place-items: center;
@@ -313,6 +323,9 @@ select:focus-visible,
   border-radius: 50%;
   background: var(--cj-surface);
   color: var(--cj-ink);
+}
+.rail-actions .icon-button {
+  margin-left: 0;
 }
 .icon-button:hover {
   border-color: var(--cj-accent);
@@ -341,13 +354,18 @@ select:focus-visible,
   padding-bottom: 8px;
   overflow: auto;
 }
+.file-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
 .file-card {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
   height: 85px;
-  padding: 10px;
+  padding: 10px 32px 10px 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -362,6 +380,36 @@ select:focus-visible,
 }
 .file-card[aria-current='true'] strong {
   color: var(--cj-accent);
+}
+.file-card.is-error small:last-child {
+  color: var(--cj-error);
+}
+.file-remove {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cj-muted);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.file-item:hover .file-remove,
+.file-item:focus-within .file-remove,
+.file-card[aria-current='true'] + .file-remove {
+  opacity: 1;
+}
+.file-remove:hover {
+  background: var(--cj-error-bg);
+  color: var(--cj-error);
+}
+.file-remove .icon {
+  width: 14px;
+  height: 14px;
 }
 .file-card img,
 .thumb {
@@ -409,15 +457,18 @@ select:focus-visible,
   height: 36px;
 }
 .stage-toolbar .segmented {
-  width: 228px;
+  flex: 0 1 228px;
+  min-width: 168px;
 }
 .zoom {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
   margin-left: auto;
   color: var(--cj-muted);
   font: 400 12px/18px var(--cj-font);
+  white-space: nowrap;
 }
 .zoom button {
   padding: 2px 4px;
@@ -425,6 +476,7 @@ select:focus-visible,
   background: transparent;
   color: inherit;
   font: inherit;
+  white-space: nowrap;
 }
 .zoom button.active {
   color: var(--cj-accent);
@@ -447,15 +499,15 @@ select:focus-visible,
 .preview {
   position: relative;
   display: flex;
-  flex: 0 1 426px;
+  flex: 1 1 0;
   align-items: center;
   justify-content: center;
-  height: 426px;
-  min-height: 220px;
-  max-height: 426px;
+  min-height: 240px;
   margin-top: 23px;
+  padding: 12px;
   overflow: hidden;
-  background: var(--cj-paper);
+  border-radius: 6px;
+  background: var(--cj-canvas);
 }
 .preview.actual {
   align-items: flex-start;
@@ -466,6 +518,16 @@ select:focus-visible,
   position: relative;
   flex: 0 0 auto;
   line-height: 0;
+}
+.image-box.has-alpha {
+  background-color: #fff;
+  background-image: conic-gradient(
+    #e8ebe5 90deg,
+    #fff 90deg 180deg,
+    #e8ebe5 180deg 270deg,
+    #fff 270deg
+  );
+  background-size: 16px 16px;
 }
 .image-box > img {
   display: block;
@@ -753,8 +815,12 @@ select:focus-visible,
   font: 400 12px/18px var(--cj-font);
   white-space: nowrap;
 }
-.segmented button:hover {
+.segmented button:hover:not(:disabled) {
   color: var(--cj-ink);
+}
+.segmented button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
 }
 .segmented button[aria-pressed='true'] {
   background: var(--cj-surface);
@@ -1296,14 +1362,23 @@ select:focus-visible,
   grid-template-columns: minmax(0, 850px);
   align-content: start;
   align-items: start;
+  justify-content: center;
   min-height: 0;
-  margin: 40px 48px 0 80px;
-  padding-bottom: 24px;
+  margin: 0;
+  padding: 32px 48px 24px;
   overflow: auto;
 }
-.settings-card .field,
+.settings-card .field {
+  width: min(360px, 100%);
+}
 .settings-card .check {
-  width: 296px;
+  width: auto;
+}
+.setting-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 .settings-card .text-button {
   justify-self: start;
@@ -1376,7 +1451,6 @@ select:focus-visible,
 .table-head,
 .table-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px 120px;
   gap: 16px;
   align-items: center;
   padding: 0 16px;
@@ -1390,6 +1464,7 @@ select:focus-visible,
 }
 .table-row {
   min-height: 58px;
+  border-top: 1px solid var(--cj-line);
   font: 400 14px/22px var(--cj-font);
 }
 .table-note {

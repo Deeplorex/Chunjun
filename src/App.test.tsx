@@ -543,11 +543,249 @@ describe('desktop workspace', () => {
     expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
   });
 
-  it('lets the conversion background change from white to a custom color', () => {
+  it('lets the conversion background change from white to a custom color only for jpeg', () => {
     render(<App client={client()} />);
     fireEvent.click(screen.getByRole('button', { name: '格式转换' }));
+    expect(screen.queryByText('透明区域')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('目标格式'), {
+      target: { value: 'jpeg' },
+    });
+    expect(screen.getByText('透明区域')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '自定义' }));
     expect(screen.getByLabelText('背景色')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('目标格式'), {
+      target: { value: 'png' },
+    });
+    expect(screen.queryByText('透明区域')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('背景色')).not.toBeInTheDocument();
+  });
+
+  it('resizes crop from the top-left corner and clamps manual width to remaining bounds', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([sampleFile]),
+          filePreview: vi
+            .fn()
+            .mockResolvedValue({ pngBase64: 'AAAA', width: 100, height: 100 }),
+          startExport,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '裁剪尺寸' }));
+    const imageBox = (await waitFor(() => {
+      const node = document.querySelector('.image-box');
+      expect(node).not.toBeNull();
+      return node;
+    })) as HTMLElement;
+    vi.spyOn(imageBox, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 403.2,
+      height: 302.4,
+      right: 403.2,
+      bottom: 302.4,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const nwHandle = document.querySelector('.crop-handle.nw') as HTMLElement;
+    Object.defineProperty(nwHandle, 'setPointerCapture', { value: vi.fn() });
+    // Drag top-left inward by 10% (403px x, 302px y) while keeping bottom-right anchored.
+    fireEvent.pointerDown(nwHandle, {
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(nwHandle, {
+      pointerId: 1,
+      clientX: 40.32,
+      clientY: 30.24,
+    });
+    fireEvent.pointerUp(nwHandle, { pointerId: 1 });
+    const widthInput = screen.getByLabelText('宽') as HTMLInputElement;
+    const heightInput = screen.getByLabelText('高') as HTMLInputElement;
+    expect(Number(widthInput.value)).toBe(3629);
+    expect(Number(heightInput.value)).toBe(2722);
+    // Manual width larger than remaining image width clamps to width - cropX (3629), keeping height intact.
+    fireEvent.change(widthInput, { target: { value: '5000' } });
+    expect(Number(widthInput.value)).toBe(3629);
+    expect(Number(heightInput.value)).toBe(2722);
+    fireEvent.click(screen.getByRole('button', { name: '应用并继续' }));
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    expect(startExport.mock.calls[0][0][0].edit).toMatchObject({
+      useCrop: true,
+      cropX: 403,
+      cropY: 302,
+      cropW: 3629,
+      cropH: 2722,
+    });
+  });
+
+  it('switches visible watermark to image mode and allows clearing watermark', async () => {
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([sampleFile]),
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '水印与声明' }));
+    fireEvent.click(screen.getByRole('button', { name: '明水印' }));
+    const clearBtn = screen.getByRole('button', { name: '清除水印' });
+    expect(clearBtn).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '图片' }));
+    const select = await screen.findByLabelText('水印图片');
+    expect(select).toHaveValue('f1');
+    expect(screen.queryByLabelText('水印内容')).not.toBeInTheDocument();
+    expect(clearBtn).toBeEnabled();
+    fireEvent.click(clearBtn);
+    expect(screen.getByLabelText('水印内容')).toBeVisible();
+    expect(screen.getByText('未启用明水印')).toBeVisible();
+    expect(clearBtn).toBeDisabled();
+  });
+
+  it('reveals long-edge input and multi-page frame selector in convert panel', async () => {
+    const startExport = vi.fn().mockImplementation(() => new Promise(() => {}));
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([
+            {
+              ...sampleFile,
+              format: 'tiff',
+              pages: 3,
+              animated: false,
+            },
+          ]),
+          startExport,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(screen.getByRole('button', { name: '格式转换' }));
+    expect(screen.queryByLabelText('长边像素')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: '保留原始尺寸' }));
+    expect(screen.getByLabelText('长边像素')).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: '不放大图片' })).toBeChecked();
+    const frameInput = screen.getByLabelText('指定帧 / 页');
+    fireEvent.change(frameInput, { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('只导出第 2 页');
+    fireEvent.click(screen.getByRole('button', { name: '确认并导出' }));
+    await waitFor(() => expect(startExport).toHaveBeenCalledOnce());
+    expect(startExport.mock.calls[0][0][0].edit).toMatchObject({
+      scaleMode: 'long',
+      frameIndex: 2,
+    });
+  });
+
+  it('removes stale color-profile stub and exposes real pause/cancel controls during export', async () => {
+    render(
+      <App
+        client={client({
+          pickImages: vi.fn().mockResolvedValue([sampleFile]),
+          startExport: vi.fn((_files, _write, onEvent) => {
+            onEvent({
+              kind: 'progress',
+              jobId: 'job9',
+              done: 0,
+              total: 1,
+              name: sampleFile.name,
+              phase: '编码',
+              fraction: 0.3,
+            });
+            return new Promise<never>(() => {});
+          }),
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    expect(
+      screen.queryByRole('checkbox', { name: /保留色彩配置/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox', { name: '不放大图片' }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('尺寸限制'), {
+      target: { value: 'long' },
+    });
+    expect(screen.getByRole('checkbox', { name: '不放大图片' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    expect(
+      await screen.findByRole('heading', { name: '正在处理' }),
+    ).toBeVisible();
+    const actionBar = document.querySelector('.action-bar') as HTMLElement;
+    expect(actionBar).toHaveTextContent('暂停处理');
+    expect(actionBar).toHaveTextContent('取消剩余项');
+    expect(actionBar).not.toHaveTextContent('查看处理记录');
+  });
+
+  it('removes files from the file rail and closes result preview modal with Escape', async () => {
+    const removeFiles = vi.fn().mockResolvedValue(undefined);
+    const report = {
+      jobId: 'job1',
+      success: 1,
+      skipped: 0,
+      failed: 0,
+      belowTarget: 0,
+      cancelled: 0,
+      savedBytes: 1000,
+      outputLabel: '纯钧导出',
+      items: [
+        {
+          id: 'f2',
+          name: '第二张.jpg',
+          state: 'success',
+          message: '已完成',
+          outputName: '第二张_纯钧.jpg',
+          outputPath: 'C:/out/第二张_纯钧.jpg',
+          bytes: 2000,
+          sourceBytes: 3000,
+          savedBytes: 1000,
+        },
+      ],
+    };
+    render(
+      <App
+        client={client({
+          pickImages: vi
+            .fn()
+            .mockResolvedValue([
+              sampleFile,
+              { ...sampleFile, id: 'f2', name: '第二张.jpg' },
+            ]),
+          removeFiles,
+          startExport: vi.fn().mockResolvedValue(report),
+          exportPreview: vi
+            .fn()
+            .mockResolvedValue({ pngBase64: 'AAAA', width: 100, height: 100 }),
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '选择图片' }));
+    await screen.findAllByText(sampleFile.name);
+    fireEvent.click(
+      screen.getByRole('button', { name: `移除 ${sampleFile.name}` }),
+    );
+    expect(removeFiles).toHaveBeenCalledWith(['f1']);
+    expect(screen.getByRole('button', { name: '导出 1 张图片' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '导出 1 张图片' }));
+    const previewBtn = await screen.findByRole('button', {
+      name: '预览 第二张.jpg',
+    });
+    fireEvent.click(previewBtn);
+    expect(await screen.findByRole('dialog')).toBeVisible();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('marks metadata previews as container-only even after another workspace edits pixels', async () => {

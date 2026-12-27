@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-27",
+  "fileKey": "A1vGeie8es1ZWYTU8dJnIQ",
+  "status": "blocked-figma-access",
+  "accountChecked": {
+    "handle": "Codingendless",
+    "email": "quinn4159281@protonmail.com",
+    "seat": "View"
+  },
+  "error": "Figma could not access the requested file A1vGeie8es1ZWYTU8dJnIQ for the currently connected MCP account. Grant edit access to Codingendless or switch to the owning Figma account, then execute design/update-ui-audit.js in Figma Plugin API console (or via use_figma MCP).",
+  "script": "design/update-ui-audit.js",
+  "plannedChanges": [
+    {
+      "scope": "全量画板（page 5:5）文案精简与错误文案修正",
+      "items": [
+        "删除“保留色彩配置（未接入）”假禁用项",
+        "删除文件栏“全部已选 · 共 N 张可处理”误导文案，改为仅在存在异常文件时显示异常计数",
+        "删除底部重复的“。源文件保持只读。”及导出确认弹窗末尾重复的“源文件保持只读，只导出处理后的副本。”",
+        "删除压缩按体积模式重复的“调整设置并重试”按钮及“未达标不会记成成功。”",
+        "删除明水印常驻警告卡片与“从列表移除”底部脚注，文件移除/清空移入文件栏",
+        "删除转换面板常驻 3 行迁移长文、非 JPEG 的透明区域设置及“不会静默丢帧或只留首页。”帮助语；WebP/AVIF 仅保留“不保留 EXIF / ICC / XMP。”",
+        "删除处理记录失败项重复提示“重新选择源文件后可继续。”",
+        "精简“PNG 转为 8 位调色板（有损）”“明水印已启用 / 未启用明水印”“取消不会删除已完成副本。”"
+      ]
+    },
+    {
+      "scope": "进度页底部操作栏（11:1352）",
+      "items": [
+        "移除卡片内重复的暂停/取消按钮，底部操作栏主次按钮改为“暂停处理 / 取消剩余项”"
+      ]
+    },
+    {
+      "scope": "2026-12-09 AIGC 只读声明决定同步",
+      "items": [
+        "11:732 检测页移除“删除元数据声明”和“删除”页签，按钮改为“添加作者与版权”",
+        "25:121 改名为“13 / 水印与声明 · 作者与版权”，移除来源平台、声明主体、生成属性等厂商字段",
+        "25:313 标记为“[已废弃 · 2026-12-09] 原元数据删除”并半透明归档"
+      ]
+    },
+    {
+      "scope": "视觉与布局规范更新（参考 src/styles/app.css）",
+      "items": [
+        "预览区改弹性填充并增加 12px 内边距与透明棋盘格底纹，禁用未预览前的“处理后 / 对比”分段",
+        "工具栏缩放按钮防换行（1120×760 最小窗口下不再折行）",
+        "设置页居中布局、合并草稿保存/恢复行、历史开关与清除按钮同行对齐",
+        "文件卡片右侧提供悬停/选中显示的移除按钮，头部提供“清空”按钮"
+      ]
+    }
+  ]
+}

@@ -721,14 +721,33 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
     }
   }
 
-  function removeSelected() {
-    if (!selected?.id) return;
-    const index = files.findIndex((file) => file.id === selected.id);
-    const remaining = files.filter((file) => file.id !== selected.id);
-    void client.removeFiles([selected.id]).catch(() => {});
+  function removeFile(target: FileRecord, index: number) {
+    if (target.id) {
+      void client.removeFiles([target.id]).catch(() => {});
+    }
+    const remaining = files.filter((file, i) =>
+      target.id ? file.id !== target.id : i !== index,
+    );
     setFiles(remaining);
-    setSelectedId(remaining[Math.min(index, remaining.length - 1)]?.id ?? '');
+    if (target.id && target.id === selectedId) {
+      const next = remaining[Math.min(index, remaining.length - 1)];
+      setSelectedId(next?.id ?? '');
+    }
+    if (target.id && result?.fileId === target.id) {
+      setResult(null);
+    }
+  }
+
+  function clearFiles() {
+    const ids = files.filter((file) => file.id).map((file) => file.id);
+    if (ids.length > 0) {
+      void client.removeFiles(ids).catch(() => {});
+    }
+    setFiles([]);
+    setSelectedId('');
+    setDrafts({});
     setResult(null);
+    setEvidence(null);
   }
 
   function editFor(fileId: string) {
@@ -980,7 +999,7 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
       setReport(next);
       setSurface('history');
       setNotice({
-        text: `成功 ${next.success}，未达标 ${next.belowTarget}，跳过 ${next.skipped}，失败 ${next.failed}${next.cancelled ? `，${next.cancelled} 项因取消未执行` : ''}。未达标不会记成成功。`,
+        text: `成功 ${next.success}，未达标 ${next.belowTarget}，跳过 ${next.skipped}，失败 ${next.failed}${next.cancelled ? `，${next.cancelled} 项因取消未执行` : ''}。`,
         tone:
           next.failed > 0 || next.belowTarget > 0 || next.cancelled > 0
             ? 'warn'
@@ -1163,11 +1182,9 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
   const primaryLabel =
     workspace === 'crop'
       ? '应用并继续'
-      : marking && markPane === 'visible'
-        ? '导出当前图片'
-        : marking && markAction === 'sign'
-          ? `保存 ${readyCount} 张副本`
-          : `导出 ${targets.length} 张图片`;
+      : marking && markPane === 'meta' && markAction === 'sign'
+        ? `保存 ${readyCount} 张副本`
+        : `导出 ${targets.length} 张图片`;
 
   const exportDisabled =
     !client.available || targets.length === 0 || running || checkingExport;
@@ -1370,6 +1387,7 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                 onThumb={(jobId, fileId) => client.exportThumb(jobId, fileId)}
                 onCopy={(jobId, fileId) => client.exportCopy(jobId, fileId)}
                 onReveal={(jobId, fileId) => client.exportReveal(jobId, fileId)}
+                outputLabel={outputLabel}
               />
             ) : running ? (
               <ProgressPage
@@ -1390,8 +1408,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                 onCancel={() => {
                   if (jobId) void client.cancelJob(jobId).catch(() => {});
                 }}
-                onHistory={() => setSurface('history')}
-                onOutput={chooseOutput}
               />
             ) : showStart ? (
               <StartPage
@@ -1413,6 +1429,8 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                     setResult(null);
                   }}
                   onAdd={() => void addImages()}
+                  onRemove={removeFile}
+                  onClear={clearFiles}
                 />
                 <Stage
                   workspace={workspace}
@@ -1455,7 +1473,6 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                   onMarkAction={switchMarkAction}
                   onApplyAll={applyCropToAll}
                   onReset={resetCrop}
-                  onRemove={removeSelected}
                 />
                 <div className="export-dock">
                   {exportOptionsOpen && (
@@ -1499,7 +1516,7 @@ export default function App({ client = desktop }: { client?: DesktopClient }) {
                   )}
                   <ActionBar
                     summary={actionSummary.summary}
-                    sub="源文件保持只读。"
+                    sub={`保存到：${outputLabel}`}
                     location={{ label: outputLabel, onClick: chooseOutput }}
                     notice={notice}
                     onViewHistory={
@@ -1671,11 +1688,12 @@ function summaryFor({
       currentEdit.useCrop && currentEdit.cropH
         ? currentEdit.cropH
         : (selected?.height ?? 0);
-    summary = `当前裁剪：${ratioOf(width, height)} · 输出 ${width || '—'} × ${height || '—'} px`;
+    const swapped = currentEdit.rotation === 90 || currentEdit.rotation === 270;
+    const outW = swapped ? height : width;
+    const outH = swapped ? width : height;
+    summary = `当前裁剪：${ratioOf(width, height)} · 输出 ${outW || '—'} × ${outH || '—'} px`;
   } else if (workspace === 'mark' && markPane === 'visible') {
-    summary = currentEdit.watermark
-      ? `用途水印已设置 · 仅作用于导出副本`
-      : '尚未设置用途水印';
+    summary = currentEdit.watermark ? '明水印已启用' : '未启用明水印';
   } else if (workspace === 'mark') {
     if (markAction === 'sign') {
       summary = `将写入作者与版权声明 · 共 ${readyFiles.length} 张副本`;
@@ -1689,7 +1707,7 @@ function summaryFor({
       summary = '尚未添加图片';
     }
   }
-  return { summary, sub: `保存到：${outputLabel}。源文件保持只读。` };
+  return { summary, sub: `保存到：${outputLabel}` };
 }
 
 function TitleBar({ available }: { available: boolean }) {
@@ -1786,6 +1804,8 @@ function FileRail({
   readyCount,
   onSelect,
   onAdd,
+  onRemove,
+  onClear,
 }: {
   files: FileRecord[];
   selectedId: string;
@@ -1793,50 +1813,73 @@ function FileRail({
   readyCount: number;
   onSelect: (id: string) => void;
   onAdd: () => void;
+  onRemove: (file: FileRecord, index: number) => void;
+  onClear: () => void;
 }) {
+  const errorCount = files.length - readyCount;
   return (
     <aside className="file-rail">
       <div className="rail-head">
         <strong>文件</strong>
         <span>{files.length} 张</span>
-        <button
-          className="icon-button"
-          type="button"
-          aria-label="添加图片"
-          onClick={onAdd}
-        >
-          <Icon name="plus" size={16} />
-        </button>
+        <div className="rail-actions">
+          {files.length > 0 && (
+            <button className="text-button" type="button" onClick={onClear}>
+              清空
+            </button>
+          )}
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="添加图片"
+            onClick={onAdd}
+          >
+            <Icon name="plus" size={16} />
+          </button>
+        </div>
       </div>
       <div className="rail-divider" />
-      <p className="rail-sub">全部已选 · 共 {readyCount} 张可处理</p>
+      {errorCount > 0 && (
+        <p className="rail-sub">
+          {readyCount} 张可处理 · {errorCount} 项异常
+        </p>
+      )}
       <ScrollArea label="文件列表" className="file-list">
         {files.length === 0 && <p className="hint">还没有图片。</p>}
         {files.map((file, index) => (
-          <button
-            key={`${file.id || file.name}-${index}`}
-            type="button"
-            className="file-card"
-            aria-current={file.id === selectedId}
-            onClick={() => onSelect(file.id)}
-          >
-            {thumbs[file.id] ? (
-              <img src={thumbs[file.id]} alt="" />
-            ) : (
-              <span className="thumb" />
-            )}
-            <span className="file-meta">
-              <strong>{file.name}</strong>
-              <small>
-                {file.width || '—'} × {file.height || '—'}
-              </small>
-              <small>
-                {file.status === 'ready'
-                  ? formatBytes(file.bytes)
-                  : file.message || '不能处理'}
-              </small>
-            </span>
-          </button>
+          <div className="file-item" key={`${file.id || file.name}-${index}`}>
+            <button
+              type="button"
+              className={`file-card${file.status !== 'ready' ? ' is-error' : ''}`}
+              aria-current={Boolean(file.id) && file.id === selectedId}
+              onClick={() => onSelect(file.id)}
+            >
+              {thumbs[file.id] ? (
+                <img src={thumbs[file.id]} alt="" />
+              ) : (
+                <span className="thumb" />
+              )}
+              <span className="file-meta">
+                <strong>{file.name}</strong>
+                <small>
+                  {file.width || '—'} × {file.height || '—'}
+                </small>
+                <small>
+                  {file.status === 'ready'
+                    ? formatBytes(file.bytes)
+                    : file.message || '不能处理'}
+                </small>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="file-remove"
+              aria-label={`移除 ${file.name}`}
+              onClick={() => onRemove(file, index)}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
         ))}
       </ScrollArea>
     </aside>
@@ -1903,15 +1946,26 @@ function Stage({
       </ScrollArea>
     );
   }
+  const effectiveView = result ? view : 'original';
   return (
     <ScrollArea as="section" label="图片预览" className="stage">
       <div className="stage-toolbar">
         <Segmented
-          value={view}
+          value={effectiveView}
           options={[
             { value: 'original', label: '原图' },
-            { value: 'result', label: '处理后' },
-            { value: 'compare', label: '对比' },
+            {
+              value: 'result',
+              label: '处理后',
+              disabled: !result,
+              title: !result ? '先点击更新预览' : undefined,
+            },
+            {
+              value: 'compare',
+              label: '对比',
+              disabled: !result,
+              title: !result ? '先点击更新预览' : undefined,
+            },
           ]}
           onChange={(value) =>
             onView(value as 'original' | 'result' | 'compare')
@@ -1945,7 +1999,7 @@ function Stage({
         file={file}
         source={source}
         result={result}
-        view={view}
+        view={effectiveView}
         zoom={zoom}
         compare={compare}
         onCompare={onCompare}
@@ -2010,11 +2064,20 @@ function PreviewArea({
     if (!element || zoom === 'actual') return;
     const measure = () => {
       const rect = element.getBoundingClientRect();
+      const styles = window.getComputedStyle(element);
+      const padX =
+        (parseFloat(styles.paddingLeft) || 0) +
+        (parseFloat(styles.paddingRight) || 0);
+      const padY =
+        (parseFloat(styles.paddingTop) || 0) +
+        (parseFloat(styles.paddingBottom) || 0);
+      const availW = Math.max(0, rect.width - padX);
+      const availH = Math.max(0, rect.height - padY);
       const ratio = file.width && file.height ? file.width / file.height : 1;
-      let width = rect.width;
+      let width = availW;
       let height = width / ratio;
-      if (height > rect.height) {
-        height = rect.height;
+      if (height > availH) {
+        height = availH;
         width = height * ratio;
       }
       setBox({ width: Math.floor(width), height: Math.floor(height) });
@@ -2048,7 +2111,11 @@ function PreviewArea({
     >
       {!source && <p className="hint">正在读取预览</p>}
       {source && (
-        <div className="image-box" ref={boxRef} style={boxStyle}>
+        <div
+          className={`image-box${file.hasAlpha ? ' has-alpha' : ''}`}
+          ref={boxRef}
+          style={boxStyle}
+        >
           <img src={source} alt={file.name} />
           {result && view !== 'original' && (
             <div
@@ -2127,7 +2194,7 @@ function CropOverlay({
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{
-    mode: 'move' | 'resize';
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se';
     x: number;
     y: number;
     crop: { x: number; y: number; w: number; h: number };
@@ -2153,7 +2220,10 @@ function CropOverlay({
   const width = (crop.w / file.width) * 100;
   const height = (crop.h / file.height) * 100;
 
-  function start(mode: 'move' | 'resize', event: ReactPointerEvent) {
+  function start(
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se',
+    event: ReactPointerEvent,
+  ) {
     event.stopPropagation();
     event.preventDefault();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -2171,19 +2241,47 @@ function CropOverlay({
     const dy = Math.round(
       ((event.clientY - state.y) / rect.height) * file.height,
     );
+    const { x, y, w, h } = state.crop;
+    const right = x + w;
+    const bottom = y + h;
     if (state.mode === 'move') {
       onChange({
-        cropX: clamp(state.crop.x + dx, 0, file.width - state.crop.w),
-        cropY: clamp(state.crop.y + dy, 0, file.height - state.crop.h),
-        cropW: state.crop.w,
-        cropH: state.crop.h,
+        cropX: clamp(x + dx, 0, file.width - w),
+        cropY: clamp(y + dy, 0, file.height - h),
+        cropW: w,
+        cropH: h,
+      });
+    } else if (state.mode === 'nw') {
+      const nextX = clamp(x + dx, 0, Math.max(0, right - 16));
+      const nextY = clamp(y + dy, 0, Math.max(0, bottom - 16));
+      onChange({
+        cropX: nextX,
+        cropY: nextY,
+        cropW: right - nextX,
+        cropH: bottom - nextY,
+      });
+    } else if (state.mode === 'ne') {
+      const nextY = clamp(y + dy, 0, Math.max(0, bottom - 16));
+      onChange({
+        cropX: x,
+        cropY: nextY,
+        cropW: clamp(w + dx, 16, file.width - x),
+        cropH: bottom - nextY,
+      });
+    } else if (state.mode === 'sw') {
+      const nextX = clamp(x + dx, 0, Math.max(0, right - 16));
+      onChange({
+        cropX: nextX,
+        cropY: y,
+        cropW: right - nextX,
+        cropH: clamp(h + dy, 16, file.height - y),
       });
     } else {
       onChange({
-        cropX: state.crop.x,
-        cropY: state.crop.y,
-        cropW: clamp(state.crop.w + dx, 16, file.width - state.crop.x),
-        cropH: clamp(state.crop.h + dy, 16, file.height - state.crop.y),
+        cropX: x,
+        cropY: y,
+        cropW: clamp(w + dx, 16, file.width - x),
+        cropH: clamp(h + dy, 16, file.height - y),
       });
     }
   }
@@ -2213,7 +2311,7 @@ function CropOverlay({
       <span className="crop-line h2" />
       <span
         className="crop-handle nw"
-        onPointerDown={(event) => start('resize', event)}
+        onPointerDown={(event) => start('nw', event)}
         onPointerMove={move}
         onPointerUp={() => {
           drag.current = null;
@@ -2221,7 +2319,7 @@ function CropOverlay({
       />
       <span
         className="crop-handle ne"
-        onPointerDown={(event) => start('resize', event)}
+        onPointerDown={(event) => start('ne', event)}
         onPointerMove={move}
         onPointerUp={() => {
           drag.current = null;
@@ -2229,7 +2327,7 @@ function CropOverlay({
       />
       <span
         className="crop-handle sw"
-        onPointerDown={(event) => start('resize', event)}
+        onPointerDown={(event) => start('sw', event)}
         onPointerMove={move}
         onPointerUp={() => {
           drag.current = null;
@@ -2237,7 +2335,7 @@ function CropOverlay({
       />
       <span
         className="crop-handle se"
-        onPointerDown={(event) => start('resize', event)}
+        onPointerDown={(event) => start('se', event)}
         onPointerMove={move}
         onPointerUp={() => {
           drag.current = null;
@@ -2379,7 +2477,6 @@ function Inspector({
   onMarkAction,
   onApplyAll,
   onReset,
-  onRemove,
 }: {
   workspace: WorkspaceName;
   markPane: MarkPane;
@@ -2398,7 +2495,6 @@ function Inspector({
   onMarkAction: (action: MarkAction) => void;
   onApplyAll: () => void;
   onReset: () => void;
-  onRemove: () => void;
 }) {
   return (
     <ScrollArea as="aside" label="处理设置" className="inspector">
@@ -2448,16 +2544,6 @@ function Inspector({
           previewing={previewing}
         />
       )}
-      <div className="inspector-foot">
-        <button
-          className="text-button"
-          type="button"
-          onClick={onRemove}
-          disabled={!file}
-        >
-          从列表移除
-        </button>
-      </div>
     </ScrollArea>
   );
 }
@@ -2481,7 +2567,7 @@ function CompressPanel({
   return (
     <div className="inspector-panel">
       <h3>压缩设置</h3>
-      <p className="panel-sub">批量设置 · 应用于可处理的 {count} 张图片</p>
+      <p className="panel-sub">共 {count} 张</p>
       <div className="divider" />
       <Segmented
         value={bySize ? 'size' : 'quality'}
@@ -2562,25 +2648,16 @@ function CompressPanel({
           />
           {result?.belowTarget && (
             <Note tone="warn">
-              当前结果 {formatBytes(result.bytes)}，仍超过目标 {edit.targetKb}{' '}
-              KB。可以降低质量下限后重新预览。
+              当前 {formatBytes(result.bytes)}，超出目标 {edit.targetKb}{' '}
+              KB，可调低最低画质重试。
             </Note>
-          )}
-          {result && (
-            <button
-              className="secondary wide"
-              type="button"
-              onClick={onPreview}
-            >
-              调整设置并重试
-            </button>
           )}
         </>
       )}
       <div className="divider" />
       <p className="group-label">PNG</p>
       <Check
-        label="PNG 转为 8 位调色板（有损，明显变小）"
+        label="PNG 转为 8 位调色板（有损）"
         checked={edit.pngLossy}
         onChange={(pngLossy) => onChange({ ...edit, pngLossy })}
       />
@@ -2625,12 +2702,13 @@ function CompressPanel({
           />
         </Field>
       )}
-      <Check
-        label="保留色彩配置（未接入）"
-        checked={false}
-        disabled
-        onChange={() => {}}
-      />
+      {edit.scaleMode !== 'keep' && (
+        <Check
+          label="不放大图片"
+          checked={!edit.allowUpscale}
+          onChange={(checked) => onChange({ ...edit, allowUpscale: !checked })}
+        />
+      )}
       <Check
         label="结果更大时使用原文件"
         checked={edit.keepSmaller}
@@ -2669,7 +2747,7 @@ function ConvertPanel({
   return (
     <div className="inspector-panel">
       <h3>转换设置</h3>
-      <p className="panel-sub">已选 {ready.length} 张 · 支持不同源格式</p>
+      <p className="panel-sub">共 {ready.length} 张</p>
       <div className="divider" />
       <Field label="目标格式">
         <select
@@ -2706,39 +2784,44 @@ function ConvertPanel({
           />
         </>
       )}
-      <div className="divider" />
-      <p className="group-label">透明区域</p>
-      <Segmented
-        value={edit.background.toUpperCase() === '#FFFFFF' ? 'white' : 'custom'}
-        options={[
-          { value: 'white', label: '白色背景' },
-          { value: 'custom', label: '自定义' },
-        ]}
-        onChange={(value) =>
-          onChange({
-            ...edit,
-            background: value === 'white' ? '#FFFFFF' : '#F7F7F3',
-          })
-        }
-      />
-      {edit.background.toUpperCase() !== '#FFFFFF' && (
-        <Field label="背景色">
-          <input
-            value={edit.background}
-            onChange={(event) =>
-              onChange({ ...edit, background: event.target.value })
+      {toJpeg && (
+        <>
+          <div className="divider" />
+          <p className="group-label">透明区域</p>
+          <Segmented
+            value={
+              edit.background.toUpperCase() === '#FFFFFF' ? 'white' : 'custom'
+            }
+            options={[
+              { value: 'white', label: '白色背景' },
+              { value: 'custom', label: '自定义' },
+            ]}
+            onChange={(value) =>
+              onChange({
+                ...edit,
+                background: value === 'white' ? '#FFFFFF' : '#F7F7F3',
+              })
             }
           />
-        </Field>
-      )}
-      {toJpeg && alpha > 0 && (
-        <Note tone="warn">{alpha} 张图片含透明区域，将填充为背景色。</Note>
+          {edit.background.toUpperCase() !== '#FFFFFF' && (
+            <Field label="背景色">
+              <input
+                value={edit.background}
+                onChange={(event) =>
+                  onChange({ ...edit, background: event.target.value })
+                }
+              />
+            </Field>
+          )}
+          {alpha > 0 && (
+            <Note tone="warn">{alpha} 张图片含透明区域，将填充为背景色。</Note>
+          )}
+        </>
       )}
       <div className="divider" />
-      <p className="hint">
-        ICC 与 EXIF 随 JPEG/PNG 副本自动迁移复检；EXIF 方向烘焙为正向像素。 WebP
-        / AVIF 目标不承载这些字段，导出前会请求确认。
-      </p>
+      {(edit.outputFormat === 'webp' || edit.outputFormat === 'avif') && (
+        <p className="hint">不保留 EXIF / ICC / XMP。</p>
+      )}
       <Check
         label="保留原始尺寸"
         checked={edit.scaleMode === 'keep'}
@@ -2746,22 +2829,65 @@ function ConvertPanel({
           onChange({ ...edit, scaleMode: checked ? 'keep' : 'long' })
         }
       />
-      {animated && (
-        <Field label="动画与多页" help="不会静默丢帧或只留首页。">
-          <select
-            value={edit.keepAnimation ? 'keep' : 'frame'}
-            onChange={(event) =>
-              onChange({
-                ...edit,
-                keepAnimation: event.target.value === 'keep',
-                frameIndex: event.target.value === 'keep' ? 0 : 1,
-              })
+      {edit.scaleMode !== 'keep' && (
+        <>
+          <Field label="长边像素">
+            <input
+              type="number"
+              min={1}
+              value={edit.longEdge}
+              onChange={(event) =>
+                onChange({ ...edit, longEdge: Number(event.target.value) })
+              }
+            />
+          </Field>
+          <Check
+            label="不放大图片"
+            checked={!edit.allowUpscale}
+            onChange={(checked) =>
+              onChange({ ...edit, allowUpscale: !checked })
             }
-          >
-            <option value="keep">保留原文件（不改字节）</option>
-            <option value="frame">只导出第 1 帧</option>
-          </select>
-        </Field>
+          />
+        </>
+      )}
+      {animated && (
+        <>
+          <Field label="动画与多页">
+            <select
+              value={edit.keepAnimation ? 'keep' : 'frame'}
+              onChange={(event) =>
+                onChange({
+                  ...edit,
+                  keepAnimation: event.target.value === 'keep',
+                  frameIndex: event.target.value === 'keep' ? 0 : 1,
+                })
+              }
+            >
+              <option value="keep">保留原文件</option>
+              <option value="frame">提取指定帧（页）</option>
+            </select>
+          </Field>
+          {!edit.keepAnimation && (
+            <Field label="指定帧 / 页">
+              <input
+                type="number"
+                min={1}
+                max={animated.pages > 1 ? animated.pages : undefined}
+                value={edit.frameIndex || 1}
+                onChange={(event) =>
+                  onChange({
+                    ...edit,
+                    frameIndex: clamp(
+                      Number(event.target.value) || 1,
+                      1,
+                      animated.pages > 1 ? animated.pages : 9999,
+                    ),
+                  })
+                }
+              />
+            </Field>
+          )}
+        </>
       )}
       <div className="divider" />
       <button
@@ -2824,8 +2950,17 @@ function CropPanel({
       cropH: height,
     });
   }
+  const cropX = edit.useCrop
+    ? clamp(edit.cropX, 0, Math.max(0, (file?.width ?? 16) - 16))
+    : 0;
+  const cropY = edit.useCrop
+    ? clamp(edit.cropY, 0, Math.max(0, (file?.height ?? 16) - 16))
+    : 0;
   const width = edit.useCrop && edit.cropW ? edit.cropW : (file?.width ?? 0);
   const height = edit.useCrop && edit.cropH ? edit.cropH : (file?.height ?? 0);
+  const maxW = file ? Math.max(16, file.width - cropX) : undefined;
+  const maxH = file ? Math.max(16, file.height - cropY) : undefined;
+  const swapped = edit.rotation === 90 || edit.rotation === 270;
   return (
     <div className="inspector-panel">
       <h3>裁剪设置</h3>
@@ -2859,17 +2994,20 @@ function CropPanel({
             <input
               type="number"
               min={16}
-              max={file?.width ?? undefined}
+              max={maxW}
               value={width || ''}
               onChange={(event) =>
                 onChange({
                   ...edit,
                   useCrop: true,
+                  cropX,
+                  cropY,
                   cropW: clamp(
-                    Number(event.target.value),
+                    Number(event.target.value) || 16,
                     16,
-                    file?.width ?? 16,
+                    maxW ?? 16,
                   ),
+                  cropH: height || (file?.height ?? 16),
                 })
               }
             />
@@ -2879,16 +3017,19 @@ function CropPanel({
             <input
               type="number"
               min={16}
-              max={file?.height ?? undefined}
+              max={maxH}
               value={height || ''}
               onChange={(event) =>
                 onChange({
                   ...edit,
                   useCrop: true,
+                  cropX,
+                  cropY,
+                  cropW: width || (file?.width ?? 16),
                   cropH: clamp(
-                    Number(event.target.value),
+                    Number(event.target.value) || 16,
                     16,
-                    file?.height ?? 16,
+                    maxH ?? 16,
                   ),
                 })
               }
@@ -2896,16 +3037,11 @@ function CropPanel({
           </label>
         </div>
       </Field>
-      <Field label="输出尺寸">
-        <p className="readout">
-          宽 {width || '—'} × 高 {height || '—'} px
+      {swapped && width > 0 && height > 0 && (
+        <p className="hint">
+          旋转后输出：{height} × {width} px
         </p>
-      </Field>
-      <Check
-        label="不放大图片"
-        checked={!edit.allowUpscale}
-        onChange={(checked) => onChange({ ...edit, allowUpscale: !checked })}
-      />
+      )}
       <div className="divider" />
       <div className="segmented actions">
         <button
@@ -2938,6 +3074,7 @@ function CropPanel({
           翻转
         </button>
       </div>
+      {edit.rotation !== 0 && <p className="hint">已旋转 {edit.rotation}°</p>}
       <SliderField
         label="拉直"
         value={edit.straighten}
@@ -2993,69 +3130,90 @@ function MarkPanel({
   onPreview: () => void;
   previewing: boolean;
 }) {
+  const [wmKind, setWmKind] = useState<'text' | 'image'>(
+    edit.watermarkImageId ? 'image' : 'text',
+  );
+  const effectiveWmKind = edit.watermarkImageId ? 'image' : wmKind;
   if (pane === 'visible') {
+    const staticImages = files.filter(
+      (item) =>
+        item.status === 'ready' && item.id && !item.animated && item.pages <= 1,
+    );
     const template =
       watermarkTemplates.find((item) => item.text === edit.watermarkText)
         ?.label ?? '自定义';
     return (
       <div className="inspector-panel">
         <h3>添加明水印</h3>
-        <p className="panel-sub">当前图片 · 只写入导出副本</p>
+        <p className="panel-sub">当前图片 · {file?.name ?? '未选择'}</p>
         <div className="divider" />
         <Segmented
-          value={edit.watermarkImageId ? 'image' : 'text'}
+          value={effectiveWmKind}
           options={[
             { value: 'text', label: '文字' },
             { value: 'image', label: '图片' },
           ]}
-          onChange={(value) =>
-            onChange({
-              ...edit,
-              watermark: true,
-              watermarkImageId: value === 'text' ? '' : edit.watermarkImageId,
-              watermarkText: value === 'text' ? edit.watermarkText : '',
-            })
-          }
-        />
-        <Field label="用途模板">
-          <select
-            value={template}
-            onChange={(event) => {
-              const next = watermarkTemplates.find(
-                (item) => item.label === event.target.value,
-              );
-              if (!next || next.label === '自定义') return;
+          onChange={(value) => {
+            if (value === 'image') {
+              setWmKind('image');
               onChange({
                 ...edit,
                 watermark: true,
-                watermarkText: next.text,
-                watermarkMode: next.mode,
-                opacity: next.opacity,
+                watermarkImageId:
+                  edit.watermarkImageId || staticImages[0]?.id || '',
+                watermarkText: '',
               });
-            }}
-          >
-            {watermarkTemplates.map((item) => (
-              <option key={item.label} value={item.label}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {edit.watermarkImageId === '' ? (
-          <Field label="水印内容">
-            <input
-              value={edit.watermarkText}
-              onChange={(event) =>
-                onChange({
-                  ...edit,
-                  watermark: true,
-                  watermarkText: event.target.value,
-                })
-              }
-            />
-          </Field>
+            } else {
+              setWmKind('text');
+              onChange({
+                ...edit,
+                watermark: Boolean(edit.watermarkText),
+                watermarkImageId: '',
+              });
+            }
+          }}
+        />
+        {effectiveWmKind === 'text' ? (
+          <>
+            <Field label="用途模板">
+              <select
+                value={template}
+                onChange={(event) => {
+                  const next = watermarkTemplates.find(
+                    (item) => item.label === event.target.value,
+                  );
+                  if (!next || next.label === '自定义') return;
+                  onChange({
+                    ...edit,
+                    watermark: true,
+                    watermarkText: next.text,
+                    watermarkMode: next.mode,
+                    opacity: next.opacity,
+                  });
+                }}
+              >
+                {watermarkTemplates.map((item) => (
+                  <option key={item.label} value={item.label}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="水印内容">
+              <input
+                value={edit.watermarkText}
+                onChange={(event) =>
+                  onChange({
+                    ...edit,
+                    watermark: true,
+                    watermarkText: event.target.value,
+                  })
+                }
+              />
+            </Field>
+          </>
         ) : (
-          <Field label="水印图片" help="只使用已导入且可处理的静态图片。">
+          <Field label="水印图片">
             <select
               value={edit.watermarkImageId}
               onChange={(event) =>
@@ -3067,19 +3225,11 @@ function MarkPanel({
               }
             >
               <option value="">不使用图片</option>
-              {files
-                .filter(
-                  (file) =>
-                    file.status === 'ready' &&
-                    file.id &&
-                    !file.animated &&
-                    file.pages <= 1,
-                )
-                .map((file) => (
-                  <option key={file.id} value={file.id}>
-                    {file.name}
-                  </option>
-                ))}
+              {staticImages.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
             </select>
           </Field>
         )}
@@ -3191,9 +3341,6 @@ function MarkPanel({
           disabled
           onChange={() => {}}
         />
-        <Note>
-          用途水印会直接画进导出图片。请检查用途文字是否准确，以及关键信息是否仍可辨认。
-        </Note>
         <button
           className="secondary wide"
           type="button"
@@ -3202,14 +3349,32 @@ function MarkPanel({
         >
           保存为用途模板（未接入）
         </button>
-        <button
-          className="secondary wide"
-          type="button"
-          disabled={previewing}
-          onClick={onPreview}
-        >
-          {previewing ? '正在生成预览…' : '更新预览'}
-        </button>
+        <div className="two-actions">
+          <button
+            className="secondary"
+            type="button"
+            disabled={!edit.watermark}
+            onClick={() => {
+              setWmKind('text');
+              onChange({
+                ...edit,
+                watermark: false,
+                watermarkText: '',
+                watermarkImageId: '',
+              });
+            }}
+          >
+            清除水印
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            disabled={previewing}
+            onClick={onPreview}
+          >
+            {previewing ? '正在生成预览…' : '更新预览'}
+          </button>
+        </div>
       </div>
     );
   }
@@ -3235,8 +3400,7 @@ function MarkPanel({
       {action === 'sign' && (
         <>
           <p className="hint">
-            只写入你自己的作者、版权与说明，不添加、不修改任何 AIGC
-            声明。至少填写一项；切回“检测”则本次不写入。
+            仅写入作者、版权与说明，不添加、不修改任何 AIGC 声明。
           </p>
           <Field label="作者">
             <input
@@ -3327,7 +3491,7 @@ function MarkPanel({
           ) : null}
           {filled && (
             <p className="hint">
-              已填写的作者与版权不会写入；切到“作者与版权”后导出才会写入。
+              已填写的作者与版权不会写入，切至“作者与版权”后生效。
             </p>
           )}
           <div className="divider" />
@@ -3426,43 +3590,44 @@ function SettingsPage({
               清理缓存
             </button>
           </div>
-          <Check
-            label="保留本机处理记录"
-            checked={settings.historyEnabled}
-            onChange={(historyEnabled) =>
-              onChange({ ...settings, historyEnabled })
-            }
-          />
-          <button
-            className="text-button"
-            type="button"
-            onClick={onClearHistory}
-          >
-            清除处理记录
-          </button>
+          <div className="setting-inline-row">
+            <Check
+              label="保留本机处理记录"
+              checked={settings.historyEnabled}
+              onChange={(historyEnabled) =>
+                onChange({ ...settings, historyEnabled })
+              }
+            />
+            <button
+              className="text-button"
+              type="button"
+              onClick={onClearHistory}
+            >
+              清除处理记录
+            </button>
+          </div>
           <div className="divider" />
           <h3>工作区草稿</h3>
           <div className="cache-row">
             <span>当前图片与参数</span>
-            <button
-              className="secondary"
-              type="button"
-              onClick={onSaveDraft}
-              disabled={!available}
-            >
-              保存草稿
-            </button>
-          </div>
-          <div className="cache-row">
-            <span>上次保存的草稿</span>
-            <button
-              className="secondary"
-              type="button"
-              onClick={onRestoreDraft}
-              disabled={!available}
-            >
-              恢复草稿
-            </button>
+            <div className="choice-row">
+              <button
+                className="secondary"
+                type="button"
+                onClick={onSaveDraft}
+                disabled={!available}
+              >
+                保存草稿
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                onClick={onRestoreDraft}
+                disabled={!available}
+              >
+                恢复草稿
+              </button>
+            </div>
           </div>
           <div className="divider" />
           <h3>性能</h3>
@@ -3491,7 +3656,7 @@ function SettingsPage({
       </ScrollArea>
       <ActionBar
         summary={available ? '设置自动保存在本机' : '浏览器预览，设置不会保存'}
-        sub={`保存到：${outputLabel}。源文件保持只读。`}
+        sub={`保存到：${outputLabel}`}
         note={
           !available
             ? { text: '请在桌面窗口保存设置', tone: 'info' }
@@ -3512,6 +3677,7 @@ function HistoryPage({
   report,
   history,
   historyEnabled,
+  outputLabel,
   onOpen,
   onRetry,
   onAdd,
@@ -3525,6 +3691,7 @@ function HistoryPage({
   report: ExportReport | null;
   history: HistoryItem[];
   historyEnabled: boolean;
+  outputLabel: string;
   onOpen: (id: string) => void;
   onRetry: () => void;
   onAdd: () => void;
@@ -3539,6 +3706,7 @@ function HistoryPage({
     item: ExportItem;
     image: PreviewImage;
   } | null>(null);
+  const closePreviewRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState('');
   const [tip, setTip] = useState('');
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -3546,6 +3714,19 @@ function HistoryPage({
   useEffect(() => {
     thumbLoader.current = onThumb;
   }, [onThumb]);
+
+  useEffect(() => {
+    if (!preview) return;
+    closePreviewRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPreview(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview]);
 
   useEffect(() => {
     if (!report) return;
@@ -3728,29 +3909,16 @@ function HistoryPage({
                 </div>
               ))}
               {tip && <p className="table-note">{tip}</p>}
-              {retryable > 0 && (
-                <p className="table-note">
-                  失败项：
-                  {report.items
-                    .filter((item) => item.state !== 'success')
-                    .map((item) => item.name)
-                    .join('、')}{' '}
-                  · 重新选择源文件后可继续。
-                </p>
-              )}
             </div>
           </>
+        ) : !historyEnabled ? (
+          <div className="result-table empty">
+            <h3>本机记录已关闭</h3>
+            <p className="hint">重新开启后可恢复显示已保存记录。</p>
+          </div>
         ) : (
           <div className="result-table empty">
             <h3>还没有本次结果</h3>
-          </div>
-        )}
-        {!report && !historyEnabled && (
-          <div className="result-table empty">
-            <h3>本机记录已关闭</h3>
-            <p>
-              不再保存新的处理记录；已保存的记录仍保留在设置里，重新打开开关即可恢复。
-            </p>
           </div>
         )}
         {!report && historyEnabled && history.length > 0 && (
@@ -3783,6 +3951,9 @@ function HistoryPage({
           role="dialog"
           aria-modal="true"
           aria-label={`${preview.item.name} 预览`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPreview(null);
+          }}
         >
           <div className="preview-modal-body">
             <header>
@@ -3794,6 +3965,7 @@ function HistoryPage({
                 </p>
               </div>
               <button
+                ref={closePreviewRef}
                 className="icon-button"
                 type="button"
                 aria-label="关闭预览"
@@ -3833,10 +4005,10 @@ function HistoryPage({
       <ActionBar
         summary={
           report
-            ? `已完成 ${report.success} 张 · 失败 ${report.failed} 张 · 已导出副本不受影响`
+            ? `已完成 ${report.success} 张${report.failed ? ` · 失败 ${report.failed} 张` : ''}`
             : '没有待处理的导出结果'
         }
-        sub={`保存到：${report?.outputLabel ?? '原目录 / 纯钧导出'}。源文件保持只读。`}
+        sub={`保存到：${report?.outputLabel ?? outputLabel}`}
         secondary="更改保存位置"
         onSecondary={onOutput}
         primary="继续添加图片"
@@ -3861,8 +4033,6 @@ function ProgressPage({
   onPause,
   onResume,
   onCancel,
-  onHistory,
-  onOutput,
 }: {
   progress: {
     done: number;
@@ -3879,8 +4049,6 @@ function ProgressPage({
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
-  onHistory: () => void;
-  onOutput: () => void;
 }) {
   const total = Math.max(progress.total, 1);
   const counted = Math.round((Math.min(progress.done, total) / total) * 100);
@@ -3932,52 +4100,23 @@ function ProgressPage({
               </span>
             </p>
           ))}
-          <div className="choice-row">
-            {paused ? (
-              <button
-                className="secondary"
-                type="button"
-                disabled={!canControl}
-                onClick={onResume}
-              >
-                继续处理
-              </button>
-            ) : (
-              <button
-                className="secondary"
-                type="button"
-                disabled={!canControl}
-                onClick={onPause}
-              >
-                暂停处理
-              </button>
-            )}
-            <button
-              className="text-button"
-              type="button"
-              disabled={!canControl}
-              onClick={onCancel}
-            >
-              取消剩余项
-            </button>
-          </div>
         </article>
         <p className="progress-hint">
-          {paused
-            ? '已暂停：当前文件完成后停住。'
-            : '暂停将在当前文件完成后生效。取消会保留已经完成的副本。'}
+          {paused ? '已暂停，当前文件完成后停住。' : '取消不会删除已完成副本。'}
         </p>
         {notice.tone === 'warn' && (
           <p className="progress-hint warn">{notice.text}</p>
         )}
       </ScrollArea>
       <ActionBar
-        summary={`导出中 · ${Math.min(progress.done, progress.total)} / ${progress.total || 1} 张完成`}
-        sub={`保存到：${outputLabel}。源文件保持只读。`}
-        secondary="更改保存位置"
-        onSecondary={onOutput}
-        primary="查看处理记录"
-        onPrimary={onHistory}
+        summary={`正在处理 · ${Math.min(progress.done, progress.total)} / ${progress.total || 1} 张`}
+        sub={`保存到：${outputLabel}`}
+        secondary="取消剩余项"
+        secondaryDisabled={!canControl}
+        onSecondary={onCancel}
+        primary={paused ? '继续处理' : '暂停处理'}
+        primaryDisabled={!canControl}
+        onPrimary={paused ? onResume : onPause}
       />
     </section>
   );
@@ -3990,6 +4129,7 @@ function ActionBar({
   note,
   secondary,
   onSecondary,
+  secondaryDisabled = false,
   primary,
   onPrimary,
   primaryDisabled = false,
@@ -4005,6 +4145,7 @@ function ActionBar({
   note?: Notice;
   secondary?: string;
   onSecondary?: () => void;
+  secondaryDisabled?: boolean;
   primary: string;
   onPrimary?: () => void;
   primaryDisabled?: boolean;
@@ -4046,6 +4187,7 @@ function ActionBar({
         <button
           className="secondary"
           type="button"
+          disabled={secondaryDisabled}
           onClick={onSecondary}
           aria-expanded={secondaryExpanded}
           aria-controls={secondaryControls}
@@ -4072,7 +4214,12 @@ function Segmented({
   className = '',
 }: {
   value: string;
-  options: { value: string; label: string }[];
+  options: {
+    value: string;
+    label: string;
+    disabled?: boolean;
+    title?: string;
+  }[];
   onChange: (value: string) => void;
   className?: string;
 }) {
@@ -4082,6 +4229,8 @@ function Segmented({
         <button
           key={option.value}
           type="button"
+          disabled={option.disabled}
+          title={option.title}
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
         >
